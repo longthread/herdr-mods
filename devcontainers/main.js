@@ -4,13 +4,14 @@
 // Linking is opt-in per compose project (the Allow button; kept in shared "devcontainers.allow").
 // Containers you haven't allowed are only listed; the mod changes nothing about them.
 //
-// Containers on other computers are found through the Docker contexts you turn on (Docker hosts,
-// kept in shared "devcontainers.hosts"); they're reached with `docker --context <name> exec`.
+// Besides Docker and Podman on this computer, it searches the hosts you turn on (kept in shared
+// "devcontainers.hosts"): Docker contexts, reached with `docker --context <name> exec`, and Incus
+// instances, whose users' Podman (else Docker) it reaches through herdr-hop (`incus exec`).
 //
 // For every running, allowed container labelled devcontainer.config_file:
 //  1. adds it as Herdr machine <alias>, reached with `docker exec` (no sshd, no published port),
 //     and pairs again when a rebuild changed its herdr-core identity or its container name
-//  2. installs /usr/local/bin/herdr-send in it, and ~/.local/bin/herdr-send on this computer
+//  2. installs /usr/local/bin/herdr-send in it, and ~/.local/bin/herdr-send (and herdr-hop) on this computer
 //  3. lists it in ~/.local/state/herdr-bus/machines.json, and keeps the relay (relay.py, the hc
 //     terminal "herdr-bus") running, which delivers what herdr-send writes
 // Every step is idempotent, bounded by a timeout, and skips what it can't do yet.
@@ -26,29 +27,63 @@ const allowed = () => (Array.isArray(shared(ALLOW)) ? shared(ALLOW) : FIRST_ALLO
 // The user each compose project is reached as, when it isn't the dev container's own remoteUser.
 const USERS = "devcontainers.users";
 const chosenUsers = () => (shared(USERS) && typeof shared(USERS) === "object" ? shared(USERS) : {});
-// Docker contexts searched besides the current one.
+// Hosts searched besides this computer's engines: Docker context names and "incus:<instance>".
 const HOSTS = "devcontainers.hosts";
+// This computer's engine when it has both Docker and Podman: "docker" (the default) or "podman".
+const ENGINE = "devcontainers.engine";
 const hosts = () => (Array.isArray(shared(HOSTS)) ? shared(HOSTS) : []);
 const POLL_MS = 60_000;
 const MOD_DIR = `${appHome()}/mods/devcontainers`;
 const BUS_DIR = `${home()}/.local/state/herdr-bus`;
-// Machines this mod added: by docker exec, or over ssh by its earlier versions (<alias>-dc).
-const VIA = /^docker (?:--context ([\w.-]+) )?exec -i -u [\w.-]+ ([\w.-]+) sh -c$/;
+// Runs podman, or a container engine inside an Incus instance; installed from MOD_DIR every sync.
+const HOP = `${home()}/.local/bin/herdr-hop`;
+// Machines this mod added: by docker exec or herdr-hop, or over ssh by its earlier versions (<alias>-dc).
+// Captures the host id and the container name.
+const VIA = /^(?:docker (?:--context ([\w.-]+) )?|\S+\/herdr-hop (podman:|incus:[\w-]+:[\w.-]+) )exec -i -u [\w.-]+ ([\w.-]+) sh -c$/;
+const viaHost = (v) => [v[1] ?? v[2] ?? "", v[3]];
 const SAFE = /^[\w.-]+$/; // context, user and container names go into a shell line
+// Host ids: "" Docker here, "<context>", "podman:" Podman here, "incus:<instance>:<user>".
+const INCUS = /^incus:([A-Za-z0-9][A-Za-z0-9-]{0,62}):([\w.-]+)$/;
+const hostOk = (h) => h === "" || h === "podman:" || INCUS.test(h) || (SAFE.test(h) && !h.includes(":"));
+const hopped = (h) => h === "podman:" || h.startsWith("incus:");
+// What a host's machines are named after: nothing here, the context, or the instance.
+const prefix = (h) => (h === "" || h === "podman:" ? "" : `${INCUS.exec(h)?.[1] ?? h}-`);
+const hostName = (h) => (h === "" ? "Docker here" : h === "podman:" ? "Podman here" : INCUS.test(h) ? h.replace(INCUS, "$1 ($2)") : h);
 
 const parse = (s, fallback) => {
   try { return JSON.parse(s); } catch { return fallback; }
 };
-// ctx "" is the current Docker context (this computer, normally).
-const docker = (ctx, args, timeout = 30_000) => exec("docker", ctx ? ["--context", ctx, ...args] : args, { timeout });
-const via = (c) => `docker ${c.ctx ? `--context ${c.ctx} ` : ""}exec -i -u ${c.user} ${c.id} sh -c`;
+// Runs the container engine of host ctx (see Host ids). ctx "" is the current Docker context.
+const docker = (ctx, args, timeout = 30_000) =>
+  hopped(ctx) ? exec(HOP, [ctx, ...args], { timeout }) : exec("docker", ctx ? ["--context", ctx, ...args] : args, { timeout });
+const via = (c) => `${hopped(c.ctx) ? `${HOP} ${c.ctx} ` : `docker ${c.ctx ? `--context ${c.ctx} ` : ""}`}exec -i -u ${c.user} ${c.id} sh -c`;
 // Where a container runs, as allow / user / running keys: "web" here, "build-box/web" on a Docker host.
 const key = (ctx, name) => (ctx ? `${ctx}/${name}` : name);
 
-// Docker contexts other than the current one: the hosts you can turn on.
-async function contexts() {
-  const r = await docker("", ["context", "ls", "--format", "{{.Name}} {{.Current}}"], 10_000);
-  return r.stdout.split("\n").map((l) => l.split(" ")).filter(([n, cur]) => n && cur !== "true").map(([n]) => n);
+// What this computer has: {docker, podman, incus: running instances or "error: …", contexts}.
+// Docker contexts other than the current one, and Incus instances, are the hosts you can turn on.
+// Without herdr-hop (an install that lacks it), or when it fails: Docker only, as before; e.error says why.
+async function engines(hop) {
+  let e = { docker: true, podman: false, incus: [] };
+  if (hop) {
+    const r = await exec(HOP, ["--hosts"], { timeout: 25_000 }).catch((err) => ({ stdout: "", stderr: `${err?.message ?? err}` }));
+    e = parse(r.stdout, null) ?? { ...e, error: `herdr-hop --hosts: ${r.stderr.trim().split("\n").pop() || "failed"}` };
+  }
+  e.contexts = [];
+  if (e.docker) {
+    const r = await docker("", ["context", "ls", "--format", "{{.Name}} {{.Current}}"], 10_000).catch(() => ({ stdout: "" }));
+    e.contexts = r.stdout.split("\n").map((l) => l.split(" ")).filter(([n, cur]) => n && cur !== "true" && SAFE.test(n)).map(([n]) => n);
+  }
+  return e;
+}
+
+// The hosts one turned-on Incus instance stands for: one per user who may run containers in it,
+// and the engine there (Podman when it has it, else Docker).
+async function incusHosts(inst) {
+  const r = await exec(HOP, ["--users", inst], { timeout: 30_000 });
+  if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || "can't list its users");
+  const u = parse(r.stdout, {});
+  return { engine: u.engine, hosts: (u.users ?? []).map((n) => `incus:${inst}:${n}`).filter((h) => INCUS.test(h)) };
 }
 
 // Running dev containers in context ctx, and the short name each goes by.
@@ -72,7 +107,7 @@ async function discover(ctx) {
     const meshAlias = (i.NetworkSettings.Networks?.["herdr-mesh"]?.Aliases ?? [])
       .find((a) => a !== name && !i.Id.startsWith(a) && a !== labels["com.docker.compose.service"]);
     const project = project0;
-    const alias = (labels["herdr.machine"] ?? meshAlias ?? (ctx ? `${ctx}-` : "") + project.replace(/_devcontainer$/, ""))
+    const alias = (labels["herdr.machine"] ?? meshAlias ?? prefix(ctx) + project.replace(/_devcontainer$/, ""))
       .toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 32);
     return {
       id: name,
@@ -83,7 +118,8 @@ async function discover(ctx) {
       user,
       defaultUser,
       alias,
-      problems: SAFE.test(user) && SAFE.test(name) && (!ctx || SAFE.test(ctx)) ? [] : [`unsupported context, user or container name: ${ctx} ${user} ${name}`],
+      problems: SAFE.test(user) && SAFE.test(name) && hostOk(ctx) && (!hopped(ctx) || /^[\w./-]+$/.test(HOP)) ? []
+        : [`unsupported host, user, container name or home folder: ${ctx} ${user} ${name} ${HOP}`],
     };
   });
 }
@@ -96,7 +132,8 @@ async function ensureMachine(list, c, running, seen) {
   const target = via(c);
   const m = list.find((x) => x.name === c.alias);
   const v = VIA.exec(m?.target ?? "");
-  const ours = m && (m.target === `${c.alias}-dc` || (v && (key(v[1], v[2]) === c.key || (seen.has(v[1] ?? "") && !running.has(key(v[1], v[2]))))));
+  const [vh, vc] = v ? viaHost(v) : [];
+  const ours = m && (m.target === `${c.alias}-dc` || (v && (key(vh, vc) === c.key || (seen.has(vh) && !running.has(key(vh, vc))))));
   if (m && m.target !== target && !ours) return `name taken by ${m.target}`;
   if (m && m.target === target && (m.state === "connected" || m.state === "connecting" || (c.core && m.id === c.core))) return m.state ?? "unknown";
   if (m) await exec("hc", ["machine", "rm", c.alias]);
@@ -125,8 +162,9 @@ async function installSender(c, script) {
   if (r.code !== 0) c.problems.push(`herdr-send: ${r.stderr.trim()}`);
 }
 
-async function installHostSender(script) {
-  const f = `${home()}/.local/bin/herdr-send`;
+// Installs a script from the mod folder as ~/.local/bin/<name>, when it differs.
+async function installHostTool(name, script) {
+  const f = `${home()}/.local/bin/${name}`;
   const have = await readTextFile(f);
   if (have === script + "\n") return;
   await exec("mkdir", ["-p", `${home()}/.local/bin`]);
@@ -167,12 +205,33 @@ export default class DevContainers extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        this.contexts = await contexts();
+        const hop = (await readTextFile(`${MOD_DIR}/herdr-hop`))?.trimEnd();
+        if (hop) await installHostTool("herdr-hop", hop);
+        const e = await engines(!!hop);
+        const instances = Array.isArray(e.incus) ? e.incus : [];
+        this.candidates = [...e.contexts, ...instances.map((i) => `incus:${i}`)];
+        const on = hosts().filter((h) => this.candidates.includes(h));
+        this.hostErrors = typeof e.incus === "string" && hosts().some((h) => h.startsWith("incus:")) ? [`Incus: ${e.incus}`] : [];
+        if (e.error) this.hostErrors.push(`${e.error} (searching Docker only)`);
+        // This computer's engine: the one it has, or your pick when it has both.
+        this.engines = [...(e.docker ? ["docker"] : []), ...(e.podman ? ["podman"] : [])];
+        this.engine = this.engines.length > 1 ? (shared(ENGINE) === "podman" ? "podman" : "docker") : this.engines[0] ?? null;
+        const engineOf = { "": "docker", "podman:": "podman" };
+        const sources = [...(this.engine ? [this.engine === "podman" ? "podman:" : ""] : []), ...on.filter((h) => !h.startsWith("incus:"))];
+        // A turned-on instance stands for one host per user in it.
+        for (const h of on.filter((h) => h.startsWith("incus:"))) {
+          try {
+            const i = await incusHosts(h.slice(6));
+            for (const x of i.hosts) engineOf[x] = i.engine;
+            sources.push(...i.hosts);
+          } catch (err) { this.hostErrors.push(`${h.slice(6)}: ${err?.message ?? err}`); }
+        }
         // A host that's off or unreachable only loses its own containers.
-        const found = await Promise.all(["", ...hosts().filter((h) => this.contexts.includes(h))].map((ctx) =>
-          discover(ctx).then((cs) => ({ ctx, cs }), (e) => ({ err: `${ctx || "this computer"}: ${e?.message ?? e}` }))));
+        const found = await Promise.all(sources.map((ctx) =>
+          discover(ctx).then((cs) => ({ ctx, cs }), (err) => ({ err: `${hostName(ctx)}: ${err?.message ?? err}` }))));
         const cs = found.flatMap((f) => f.cs ?? []);
-        this.hostErrors = found.map((f) => f.err).filter(Boolean);
+        for (const c of cs) c.engine = engineOf[c.ctx] ?? "docker";
+        this.hostErrors.push(...found.map((f) => f.err).filter(Boolean));
         // Two running containers wanting one name get neither: the name is what messages are stamped with.
         for (const c of cs) {
           const twin = cs.find((o) => o !== c && o.alias === c.alias);
@@ -197,7 +256,7 @@ export default class DevContainers extends View {
             else c.problems.push(`herdr-send is missing from ${MOD_DIR}`);
             machines[c.alias] = via(c);
           }
-          if (script) await installHostSender(script);
+          if (script) await installHostTool("herdr-send", script);
         }
         this.relay = await ensureRelay(machines);
         this.cs = cs;
@@ -216,6 +275,12 @@ export default class DevContainers extends View {
     const list = allowed().filter((p) => p !== c.project);
     setShared(ALLOW, on ? [...list, c.project] : list);
     for (const x of this.cs) if (x.project === c.project) x.allowed = on;
+    this.sync(cx);
+  }
+
+  // This computer's engine, when it has both.
+  setEngine(engine, cx) {
+    setShared(ENGINE, engine);
     this.sync(cx);
   }
 
@@ -248,7 +313,7 @@ export default class DevContainers extends View {
         .child(h_flex().gap(8).items_center()
           .child(div().size(8).rounded(4).flex_none().bg(dot))
           .child(div().font_semibold().text_color(t.foreground).child(c.alias))
-          .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`${c.key} · ${c.user}`))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`${c.key.replace(/^podman:\//, "")} · ${c.user} · ${c.engine}`))
           .child(c.allowed
             ? button(`dc-off-${c.key}`, "Stop linking", (_e, cx) => this.setAllowed(c, false, cx))
             : button(`dc-on-${c.key}`, "Allow", (_e, cx) => this.setAllowed(c, true, cx))))
@@ -277,15 +342,28 @@ export default class DevContainers extends View {
           .on_click((_e, cx) => this.sync(cx))
           .child(this.busy ? "Syncing…" : "Sync")))
       .child(line("Adds the dev containers you allow as Herdr machines, and relays their herdr-send messages. Syncs every minute.", t.dim))
-      .when((this.contexts ?? []).length > 0, (el) => el.child(h_flex().gap(6).items_center().flex_wrap()
-        .child(div().text_color(t.dim).child("Docker hosts"))
-        .children(this.contexts.map((h) => {
+      .when(Array.isArray(this.engines), (el) => el.child(h_flex().gap(6).items_center().flex_wrap()
+        .child(div().text_color(t.dim).child("Engine"))
+        .when(this.engines.length === 0, (r) => r.child(div().text_color(t.blocked).child("None found: install Docker or Podman")))
+        .when(this.engines.length === 1, (r) => r.child(div().text_color(t.foreground).child(
+          `${this.engine === "podman" ? "Podman" : "Docker"} (the only one on this computer)`)))
+        .when(this.engines.length > 1, (r) => r.children(this.engines.map((x) => {
+          const on = x === this.engine;
+          return div().id(`dc-engine-${x}`).px(8).py(1).rounded(5).border(1)
+            .border_color(on ? t.foreground : t.border).text_color(on ? t.foreground : t.muted)
+            .when(!on, (b) => b.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_click((_e, cx) => this.setEngine(x, cx)))
+            .child(x === "podman" ? "Podman" : "Docker");
+        })))))
+      .when((this.candidates ?? []).length > 0, (el) => el.child(h_flex().gap(6).items_center().flex_wrap()
+        .child(div().text_color(t.dim).child("Hosts"))
+        .children(this.candidates.map((h) => {
           const on = hosts().includes(h);
           return div().id(`dc-host-${h}`).px(8).py(1).rounded(5).border(1).cursor_pointer()
             .border_color(on ? t.foreground : t.border).text_color(on ? t.foreground : t.muted)
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
             .on_click((_e, cx) => this.setHost(h, !on, cx))
-            .child((on ? "✓ " : "") + h);
+            .child((on ? "✓ " : "") + (h.startsWith("incus:") ? `${h.slice(6)} (Incus)` : h));
         }))))
       .children((this.hostErrors ?? []).map((e) => line(e, t.blocked)))
       .children(this.cs.map(row));

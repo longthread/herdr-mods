@@ -43,7 +43,7 @@ Or copy it yourself:
 ```sh
 git clone https://github.com/longthread/herdr-mods
 mkdir -p ~/.config/herdr-app/mods/devcontainers
-cp herdr-mods/devcontainers/{main.js,mod.json,relay.py,herdr-send} ~/.config/herdr-app/mods/devcontainers/
+cp herdr-mods/devcontainers/{main.js,mod.json,relay.py,herdr-send,herdr-hop} ~/.config/herdr-app/mods/devcontainers/
 herdr-app check ~/.config/herdr-app/mods/devcontainers
 ```
 
@@ -51,7 +51,7 @@ Then open it as a tab, for example
 `herdr-app do tab.new --mod devcontainers --name "dev containers"`, and click
 **Allow** on a container's card.
 
-The relay needs `python3` on your computer. Inside containers, `herdr-send`
+The relay and `herdr-hop` need `python3` on your computer. Inside containers, `herdr-send`
 needs `sh`, `base64`, `od`, `mkfifo`, `mktemp`, `sed` and `tr`. Debian and
 Ubuntu images have them.
 
@@ -113,6 +113,37 @@ Both commands are only for you to type. Claude uses the skill instead.
 Install it in each container where Claude should handle messages, as well as
 on your computer.
 
+### Docker or Podman
+
+The mod works with Docker or Podman on your computer. If it finds only one, it
+uses that one, and the **Engine** row says which. If it finds both, the
+**Engine** row lets you pick; Docker is the default. Each card shows the
+engine its container runs on. Podman is reached through `herdr-hop`, a small
+helper the mod installs as `~/.local/bin/herdr-hop`.
+
+### Dev containers in Incus instances
+
+If your dev containers run inside an [Incus](https://linuxcontainers.org/incus/)
+VM or container, its running instances appear under **Hosts** as
+`<instance> (Incus)`. Click one to search it. The mod looks inside only the
+instances you turn on. In each one, it searches the Podman (else Docker)
+containers of root and of every user with uid 1000 or above.
+
+- The containers are reached with `herdr-hop`, which runs
+  `incus exec <instance> --user <uid> … -- podman exec …`, so nothing is
+  installed in the instance and no port is opened.
+- Machines are named `<instance>-<project>`, unless the container has a
+  `herdr.machine` label. Allow and Connect as choices are kept as
+  `incus:<instance>:<user>/<project>`.
+- Incus needs the `incus-admin` (or `incus`) group. Herdr's core keeps the
+  groups it started with, so if you joined the group later, `herdr-hop` runs
+  `incus` through `sg` instead. It does that only when `/etc/group` lists you,
+  so it never asks for a password.
+- The user inside the instance needs a running user session for rootless
+  Podman (`loginctl enable-linger <user>`).
+- Being able to run `incus exec` amounts to root in the instance. That's why
+  only the instances you turn on are searched.
+
 ### Dev containers on other computers
 
 The mod also finds dev containers on another computer through a
@@ -123,7 +154,7 @@ which runs `docker` over your normal ssh:
 docker context create build-box --docker host=ssh://me@build-box
 ```
 
-The pane lists your Docker contexts as **Docker hosts**. Click one to search it,
+The pane lists your Docker contexts under **Hosts**. Click one to search it,
 and click again to stop. The mod reaches that computer's containers with
 `docker --context build-box exec …`, so nothing is installed on the other
 computer and no port is opened. Messages and port forwarding work the same way.
@@ -172,9 +203,11 @@ labels:
 
 Before installing, know that the mod:
 
-- **runs programs:** `docker` (`ps`, `inspect`, and `exec` into allowed
-  containers, once as root to install `herdr-send`), `hc` (`machine ls/add/rm`,
-  `ls`, `run`) and `mkdir`;
+- **runs programs:** `docker` or, through `herdr-hop`, `podman` and `incus`
+  (`ps`, `inspect`, and `exec` into allowed containers, once as root to
+  install `herdr-send`), `hc` (`machine ls/add/rm`, `ls`, `run`) and `mkdir`;
+- **installs** `~/.local/bin/herdr-hop` (and `herdr-send` once something is
+  linked);
 - **adds Herdr machines** named after the allowed containers, reached with
   `docker exec -i -u <dev user> <container> sh -c`. `hc machine add --install`
   copies your `hc` into the container;
@@ -342,6 +375,7 @@ with the login the tab just made.
 
 ```
 devcontainers/      main.js, mod.json (the mod), relay.py (the relay), herdr-send (installed on your computer and in containers),
+                    herdr-hop (reaches Podman and Incus),
                     RECIPE.md, preview.png
 port-forward/       main.js (the panel), link.js (the link handler), portfwd.py (forwarding), mod.json, RECIPE.md
 machines/           main.js (the panel), login (opens a login tab), mod.json, netbird-ssh-quiet (optional ssh wrapper), RECIPE.md

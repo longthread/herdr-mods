@@ -19,16 +19,25 @@ theme's `muted` color on `background`:
   reads "Syncing…" while a sync runs).
 - **One line of help** in `dim`: "Adds the dev containers you allow as Herdr
   machines, and relays their herdr-send messages. Syncs every minute."
-- **Docker hosts row** (hidden when there are no other Docker contexts):
-  "Docker hosts" in `dim`, then one small button per Docker context other than
-  the current one, styled like the Connect as buttons. Turned-on hosts show
-  "✓ <name>" with a `foreground` border and text. Each host that failed shows
-  a line in `blocked`: "<context>: <docker's last error line, or 'no answer
-  within 15 s'>".
+- **Engine row:** "Engine" in `dim`, then:
+  - with Docker and Podman both installed, a **Docker** and a **Podman**
+    button, styled like the Connect as buttons, the one in use not
+    clickable;
+  - with only one, "Docker (the only one on this computer)" or the Podman
+    equivalent, in `foreground`;
+  - with neither, "None found: install Docker or Podman" in `blocked`.
+- **Hosts row** (hidden when there are none): "Hosts" in `dim`, then one small
+  button per Docker context other than the current one, and per running Incus
+  instance ("<instance> (Incus)"), styled like the Connect as buttons.
+  Turned-on hosts show "✓ <name>" with a `foreground` border and text.
+- **Error lines** in `blocked`, one per host that failed: "<host>: <the last
+  error line, or 'no answer within 15 s'>". Hosts are named "Docker here",
+  "Podman here", a context name, or "<instance> (<user>)".
 - **One card per running dev container** (12px padding, 6px radius, `surface`
   fill, 1px `border`). Its first line has an 8px status dot, the machine name
-  (semibold, `foreground`), then `<container name> · <user>` in `dim` (`<context>/<container name>` for
-  a Docker host). A
+  (semibold, `foreground`), then `<container name> · <user> · <engine>` in `dim`. The container name
+  is prefixed `<context>/` on a Docker host and `incus:<instance>:<user>/` in
+  an Incus instance. A
   **Stop linking** or **Allow** button sits at the right.
   - Allowed cards add a **Connect as** row: "Connect as" in `dim`, then one
     small button per login user (8×1px padding, 5px radius, 1px border), with
@@ -55,16 +64,38 @@ theme's `muted` color on `background`:
   is kept in shared state `devcontainers.allow`. Stop linking takes the
   container off the relay's list at the next sync, which runs at once. The
   Herdr machine stays.
-- **Docker hosts:** clicking a host adds it to, or removes it from, shared
-  state `devcontainers.hosts` (a list of context names), then syncs. Each sync
-  lists `docker context ls` and searches the current context plus the
-  turned-on contexts that still exist, all at once. A failing host only loses
-  its own cards. For a host:
-  - every `docker` call gets `--context <name>`, the via command included:
-    `docker --context <name> exec -i -u <user> <container> sh -c`;
-  - the machine name is `<context>-<project>` (the `herdr.machine` label still
-    wins);
-  - allow and user choices are keyed `<context>/<project>`.
+- **Where it looks:** each sync first installs `herdr-hop` as
+  `~/.local/bin/herdr-hop` (when it differs). It then runs
+  `herdr-hop --hosts` (`{docker, podman, incus}`), and `docker context ls`
+  when Docker is installed. It searches all of these at once:
+  - **this computer's engine:** the only one installed, or the one picked in
+    shared state `devcontainers.engine` (`"docker"` by default, or
+    `"podman"`);
+  - **the Docker contexts** turned on in shared state `devcontainers.hosts`;
+  - **the Incus instances** turned on there, as `"incus:<instance>"`. For
+    each, `herdr-hop --users <instance>` gives the instance's engine (Podman,
+    else Docker) and its users (root, and uid 1000–65533 with a login shell).
+    Each user is a host `incus:<instance>:<user>`.
+
+  A failing host only loses its own cards. Host ids are `""` (Docker here),
+  `podman:`, `<context>` and `incus:<instance>:<user>`.
+- **Reaching a host:**
+  - Docker: `docker [--context <name>] …`.
+  - Podman and Incus: `~/.local/bin/herdr-hop <host> …`. That's also the via
+    command: `<home>/.local/bin/herdr-hop <host> exec -i -u <user> <container> sh -c`.
+  - Machine names get a prefix: `<context>-` or `<instance>-` (the
+    `herdr.machine` label still wins).
+  - Allow and user choices are keyed `<host>/<project>`.
+- **herdr-hop** (Python 3):
+  - It execs the chain, so stdin and stdout are the engine's and killing it
+    ends the chain.
+  - For Incus, it runs `incus exec <instance> --mode non-interactive --user
+    <uid> --group <gid> --env HOME=<home> --env XDG_RUNTIME_DIR=/run/user/<uid>
+    --cwd <home> -- <engine> …`. It looks up the uid, gid, home and engine
+    once per login, cached in `$XDG_RUNTIME_DIR/herdr-hop/`.
+  - When the process lacks the `incus-admin` (or `incus`) group but
+    `/etc/group` lists the user, it wraps the whole command in
+    `sg <group> -c 'exec …'`.
 - **Each sync works on every running container labelled
   `devcontainer.config_file`.** For the allowed ones, in this order:
   1. adds the container as Herdr machine `<name>` with
@@ -129,18 +160,21 @@ theme's `muted` color on `background`:
 
 - `mods/devcontainers/main.js` (a `View`), `mod.json`
   `{ "place": "none", "title": "Dev containers" }`, `relay.py` (Python 3
-  standard library only) and `herdr-send` (POSIX `sh`, `base64`, `od`,
-  `mkfifo`). There are no props and no keys.
+  standard library only), `herdr-send` (POSIX `sh`, `base64`, `od`,
+  `mkfifo`) and `herdr-hop` (Python 3 standard library only). There are no
+  props and no keys.
 - **From `herdr`:** `exec`, `home`, `appHome`, `checking`, `readTextFile`,
   `writeTextFile`, `notify`, `theme`, `shared`, `setShared`. From `gpui-kit`:
   `View`, `div`; from `gpui-base`: `h_flex`, `v_flex`. Timers: `cx.timer.every`;
   async work: `cx.spawn`.
-- **Programs it runs:** `docker` (`ps`, `inspect`, `exec`), `hc`
+- **Programs it runs:** `docker` (`ps`, `inspect`, `exec`, `context ls`),
+  `herdr-hop` (which runs `podman`, `incus`, `sg`), `hc`
   (`machine ls/add/rm`, `ls`, `run`) and `mkdir`. The relay runs `hc connect`
   (`terminal.get`, `terminal.send`, `doc.get`/`doc.set` with `on`) and the via
   commands.
-- **Files it writes outside its folder:** `~/.local/state/herdr-bus/machines.json`
-  on this computer, and `/usr/local/bin/herdr-send` in allowed containers.
+- **Files it writes outside its folder:** `~/.local/state/herdr-bus/machines.json`,
+  `~/.local/bin/herdr-send` and `~/.local/bin/herdr-hop` on this computer,
+  and `/usr/local/bin/herdr-send` in allowed containers.
 
 ## Watch out
 
@@ -163,13 +197,21 @@ theme's `muted` color on `background`:
 - **The context, user and container names go into a shell line** (the via
   command). Cards whose names aren't `[A-Za-z0-9_.-]+` show a problem and
   aren't linked.
-- **Docker hosts are opt-in.** Access to a computer's Docker amounts to root
+- **Docker hosts and Incus instances are opt-in.** Access to a computer's Docker amounts to root
   on it, and a context can point anywhere, so contexts are listed but never
   searched until turned on. The "this one or isn't running" check compares
   `<context>/<container>`, and counts a container as not running only when its
   context was listed in this sync. So neither a same-named container on
   another host nor an unreachable host lets another project take over a
   machine.
+- **Incus instances run as root** when `incus exec` is used. The mod looks
+  inside only the instances you turn on, and `herdr-hop` validates instance
+  and user names before they reach a command line.
+- **Group membership:** a process started before you joined `incus-admin`
+  (herdr-core and its terminals, the relay too) doesn't have it. `herdr-hop`
+  then goes through `sg`, which reads `/etc/group`, so it never prompts.
+- **Rootless Podman in an instance** needs `/run/user/<uid>`, so the user
+  needs lingering enabled.
 - **Killing a stream:** the relay starts each stream as
   `exec <via> '<command>'`. Without `exec`, killing the shell leaves
   `docker exec` running, and an unlisted container keeps getting its
@@ -205,11 +247,18 @@ theme's `muted` color on `background`:
   - `hc machine ls` lists `<name>` as connected, with a `docker exec` target;
   - the card's dot is `done`;
   - `hc ls --label herdr-bus-relay=1` shows the relay.
-- With a Docker context turned on under **Docker hosts**, a dev container on
+- With a Docker context turned on under **Hosts**, a dev container on
   that computer gets a card named `<context>-<project>`. After **Allow**,
   `hc machine ls` shows it with a `docker --context <context> exec` target.
   With the host unreachable, the pane shows its error line and the local cards
   still sync.
+- With an Incus instance turned on under **Hosts**, a Podman dev container of
+  one of its users gets a card named `<instance>-<project>` with engine
+  `podman`. After **Allow**, `hc machine ls` shows it connected with a
+  `herdr-hop incus:<instance>:<user> exec …` target. A second sync changes
+  nothing.
+- With Docker and Podman both installed, the **Engine** row offers both, and
+  picking Podman lists Podman's containers instead of Docker's.
 - With `hc label t7 herdr-bus=on` on a terminal running an agent, running
   `herdr-send t7 hi` in the container
   prints "delivered to t7", and `t7` receives `[herdr-bus from <name>/…] hi`.
