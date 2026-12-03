@@ -6,6 +6,7 @@ Mods for the [Herdr app](https://herdr.dev), one folder each.
 |---|---|
 | [`devcontainers`](devcontainers) | Adds your VS Code dev containers to Herdr with one click per project, and lets agents in them message Herdr terminals. |
 | [`port-forward`](port-forward) | Lists the ports listening on the machine you're viewing, and forwards the ones you tick to `localhost` here. Ctrl-click a remote `localhost` link to forward and open it. |
+| [`machines`](machines) | Shows whether each Herdr machine is connected, with a **Log in** button and a toast for the ones that need a login. Includes an optional NetBird ssh wrapper so expired SSO logins don't loop. |
 
 And one Claude Code plugin:
 
@@ -111,6 +112,33 @@ Both commands are only for you to type. Claude uses the skill instead.
 
 Install it in each container where Claude should handle messages, as well as
 on your computer.
+
+### Dev containers on other computers
+
+The mod also finds dev containers on another computer through a
+[Docker context](https://docs.docker.com/engine/manage-resources/contexts/),
+which runs `docker` over your normal ssh:
+
+```sh
+docker context create build-box --docker host=ssh://me@build-box
+```
+
+The pane lists your Docker contexts as **Docker hosts**. Click one to search it,
+and click again to stop. The mod reaches that computer's containers with
+`docker --context build-box exec …`, so nothing is installed on the other
+computer and no port is opened. Messages and port forwarding work the same way.
+Each container still needs its own **Allow**.
+
+- Remote machines are named `<context>-<project>`, unless the container has a
+  `herdr.machine` label.
+- Allow and Connect as choices are kept as `<context>/<project>`.
+- A host that doesn't answer within 15 seconds gets an error line. It delays
+  the sync by that long but doesn't stop the local containers from syncing.
+- Being able to use a computer's Docker amounts to root on it. That's why the mod
+  searches only the hosts you turn on.
+- Every `docker --context` call opens an ssh connection. Turning on
+  `ControlMaster auto` and `ControlPersist 10m` for those hosts in
+  `~/.ssh/config` makes this much faster.
 
 ### Which user it connects as
 
@@ -247,12 +275,76 @@ Forwarding reaches anything listening on that machine, including services
 bound to its `127.0.0.1`: the same access the hc machine already gives you.
 Any local process can use a forwarded port while it's open.
 
+## machines
+
+A **Machines** panel listing Herdr's other machines and whether each is
+connected.
+
+- **Log in:** a machine that needs a login (`needs_login`) gets a **Log in**
+  button, and a toast whose click does the same. Herdr's own reconnects run
+  ssh without a terminal, so they can't ask for a password or open a browser.
+  **Log in** opens a tab that runs `ssh <machine> true`, where ssh can do
+  both, then `hc machine login <machine>` to reconnect at once. The tab closes
+  by itself when the machine is connected, and stays open otherwise.
+- **Reconnect:** the same button reads **Reconnect** for a machine that's
+  down for another reason.
+
+### Install
+
+```sh
+mkdir -p ~/.config/herdr-app/mods/machines
+cp herdr-mods/machines/{main.js,login,mod.json} ~/.config/herdr-app/mods/machines/
+herdr-app check ~/.config/herdr-app/mods/machines
+```
+
+Then open **Machines** from the command palette, or run
+`herdr-app do tab.new --mod machines --name Machines`. Like every mod, it only
+watches while its tab or panel is shown.
+
+### NetBird SSH hosts
+
+When a host's ssh goes through NetBird's SSH with SSO, each new connection
+needs a browser login. Herdr's reconnects can't do that login, so they keep
+starting new ones: a login request, or a browser tab, every few seconds.
+`netbird-ssh-quiet` stops that:
+
+- **It acts only on ssh without a terminal** (Herdr, port forwarding,
+  scripts). Your own `ssh` in a terminal is unchanged.
+- **It gives up at once** when NetBird asks for a login, saying "Permission
+  denied", and refuses that host for 60 seconds. Herdr reads "Permission
+  denied" as `needs_login` and retries slowly.
+- **It shows a desktop notification** with a **Log in** button, at most once
+  every 30 minutes per host. The button opens the same login tab as the mod.
+
+Install it:
+
+```sh
+install -m 755 herdr-mods/machines/netbird-ssh-quiet ~/.local/bin/
+cat >> ~/.ssh/config <<'CONF'
+
+# ssh without a terminal (Herdr, port forwarding, scripts): never start a NetBird SSO login.
+Match exec "test ! -t 0 </proc/$PPID/fd/0" exec "/usr/bin/netbird ssh detect %h %p"
+    ProxyCommand ~/.local/bin/netbird-ssh-quiet %h %p
+CONF
+```
+
+Your `~/.ssh/config` is read before NetBird's generated
+`/etc/ssh/ssh_config.d/99-netbird.conf`, so this takes precedence for those
+connections.
+
+**For the login tab to help Herdr, NetBird has to keep the login.** By
+default it keeps none, so every connection needs its own browser login. Run
+`netbird up --ssh-jwt-cache-ttl 600` on this computer. The far end refuses
+tokens older than 10 minutes, so longer doesn't help. Herdr then reconnects
+with the login the tab just made.
+
 ### Layout
 
 ```
 devcontainers/      main.js, mod.json (the mod), relay.py (the relay), herdr-send (installed on your computer and in containers),
                     RECIPE.md, preview.png
 port-forward/       main.js (the panel), link.js (the link handler), portfwd.py (forwarding), mod.json, RECIPE.md
+machines/           main.js (the panel), login (opens a login tab), mod.json, netbird-ssh-quiet (optional ssh wrapper), RECIPE.md
 plugins/herdr-bus/  the Claude Code plugin: skill, commands, the incoming-message hook
 .claude-plugin/     marketplace.json, so the repo installs as a plugin marketplace
 ```

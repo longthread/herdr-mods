@@ -18,7 +18,9 @@ OPT_IN = ("herdr-bus", "on")
 MAX_CHARS = 4000
 NAME = r"[a-z0-9_-]{1,32}"
 ADDRESS = re.compile(rf"^(?:({NAME})/)?({NAME})$")
-STREAM = 'PATH="$HOME/.local/bin:$PATH" exec hc events --doc "bus-out-*" --json'
+# Ends when the relay closes its stdin: docker exec leaves the far process running when the client dies.
+STREAM = ('exec 3<&0; PATH="$HOME/.local/bin:$PATH"; hc events --doc "bus-out-*" --json & p=$!; '
+          '(cat <&3 >/dev/null; kill $p 2>/dev/null) & wait $p')
 
 
 class Refused(Exception):
@@ -109,7 +111,7 @@ class Follower(threading.Thread):
     def run(self):
         while not self.stopped:
             line = f"exec {self.via} {shlex.quote(STREAM)}" if self.via else STREAM  # exec: stop() kills the stream itself
-            self.proc = subprocess.Popen(line, shell=True,
+            self.proc = subprocess.Popen(line, shell=True, stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
             for line in self.proc.stdout:
                 try:
@@ -130,6 +132,7 @@ class Follower(threading.Thread):
     def stop(self):
         self.stopped = True
         if self.proc:
+            self.proc.stdin.close()  # ends the stream's `cat`, which ends hc events (the host one has no exec)
             self.proc.kill()
 
 

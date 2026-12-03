@@ -19,9 +19,16 @@ theme's `muted` color on `background`:
   reads "Syncing…" while a sync runs).
 - **One line of help** in `dim`: "Adds the dev containers you allow as Herdr
   machines, and relays their herdr-send messages. Syncs every minute."
+- **Docker hosts row** (hidden when there are no other Docker contexts):
+  "Docker hosts" in `dim`, then one small button per Docker context other than
+  the current one, styled like the Connect as buttons. Turned-on hosts show
+  "✓ <name>" with a `foreground` border and text. Each host that failed shows
+  a line in `blocked`: "<context>: <docker's last error line, or 'no answer
+  within 15 s'>".
 - **One card per running dev container** (12px padding, 6px radius, `surface`
   fill, 1px `border`). Its first line has an 8px status dot, the machine name
-  (semibold, `foreground`), then `<container name> · <user>` in `dim`. A
+  (semibold, `foreground`), then `<container name> · <user>` in `dim` (`<context>/<container name>` for
+  a Docker host). A
   **Stop linking** or **Allow** button sits at the right.
   - Allowed cards add a **Connect as** row: "Connect as" in `dim`, then one
     small button per login user (8×1px padding, 5px radius, 1px border), with
@@ -48,6 +55,16 @@ theme's `muted` color on `background`:
   is kept in shared state `devcontainers.allow`. Stop linking takes the
   container off the relay's list at the next sync, which runs at once. The
   Herdr machine stays.
+- **Docker hosts:** clicking a host adds it to, or removes it from, shared
+  state `devcontainers.hosts` (a list of context names), then syncs. Each sync
+  lists `docker context ls` and searches the current context plus the
+  turned-on contexts that still exist, all at once. A failing host only loses
+  its own cards. For a host:
+  - every `docker` call gets `--context <name>`, the via command included:
+    `docker --context <name> exec -i -u <user> <container> sh -c`;
+  - the machine name is `<context>-<project>` (the `herdr.machine` label still
+    wins);
+  - allow and user choices are keyed `<context>/<project>`.
 - **Each sync works on every running container labelled
   `devcontainer.config_file`.** For the allowed ones, in this order:
   1. adds the container as Herdr machine `<name>` with
@@ -143,12 +160,23 @@ theme's `muted` color on `background`:
   machine name all get a problem line and none is linked. A machine with a
   `docker exec` target is replaced only when its container is this one or
   isn't running.
-- **The user and container names go into a shell line** (the via command).
-  Cards whose names aren't `[A-Za-z0-9_.-]+` show a problem and aren't linked.
+- **The context, user and container names go into a shell line** (the via
+  command). Cards whose names aren't `[A-Za-z0-9_.-]+` show a problem and
+  aren't linked.
+- **Docker hosts are opt-in.** Access to a computer's Docker amounts to root
+  on it, and a context can point anywhere, so contexts are listed but never
+  searched until turned on. The "this one or isn't running" check compares
+  `<context>/<container>`, and counts a container as not running only when its
+  context was listed in this sync. So neither a same-named container on
+  another host nor an unreachable host lets another project take over a
+  machine.
 - **Killing a stream:** the relay starts each stream as
   `exec <via> '<command>'`. Without `exec`, killing the shell leaves
   `docker exec` running, and an unlisted container keeps getting its
-  messages through.
+  messages through. Killing `docker exec` doesn't end the process it started
+  in the container, so the stream also ends when its stdin closes:
+  `exec 3<&0; hc events … & p=$!; (cat <&3 >/dev/null; kill $p) & wait $p`.
+  The relay opens stdin as a pipe, so killing the stream closes it.
 - **Document events carry no snapshot:** a subscriber only sees documents
   written after it subscribed. That's why `herdr-send` writes only after its
   own subscription answers, and why messages sent while the relay is down fail
@@ -177,6 +205,11 @@ theme's `muted` color on `background`:
   - `hc machine ls` lists `<name>` as connected, with a `docker exec` target;
   - the card's dot is `done`;
   - `hc ls --label herdr-bus-relay=1` shows the relay.
+- With a Docker context turned on under **Docker hosts**, a dev container on
+  that computer gets a card named `<context>-<project>`. After **Allow**,
+  `hc machine ls` shows it with a `docker --context <context> exec` target.
+  With the host unreachable, the pane shows its error line and the local cards
+  still sync.
 - With `hc label t7 herdr-bus=on` on a terminal running an agent, running
   `herdr-send t7 hi` in the container
   prints "delivered to t7", and `t7` receives `[herdr-bus from <name>/…] hi`.
