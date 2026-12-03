@@ -20,6 +20,9 @@ const ALLOW = "devcontainers.allow";
 // Allowed when the mod was first installed; later changes come from the Allow / Stop linking buttons.
 const FIRST_ALLOWED = [];
 const allowed = () => (Array.isArray(shared(ALLOW)) ? shared(ALLOW) : FIRST_ALLOWED);
+// The user each compose project is reached as, when it isn't the dev container's own remoteUser.
+const USERS = "devcontainers.users";
+const chosenUsers = () => (shared(USERS) && typeof shared(USERS) === "object" ? shared(USERS) : {});
 const POLL_MS = 60_000;
 const MOD_DIR = `${appHome()}/mods/devcontainers`;
 const BUS_DIR = `${home()}/.local/state/herdr-bus`;
@@ -44,12 +47,14 @@ async function discover() {
     const meta = parse(labels["devcontainer.metadata"] ?? "[]", []);
     const u = [...meta].reverse().find((m) => m.remoteUser || m.containerUser);
     const name = i.Name.replace(/^\//, "");
-    const user = u?.remoteUser ?? u?.containerUser ?? "vscode";
+    const defaultUser = u?.remoteUser ?? u?.containerUser ?? "vscode";
+    const project0 = labels["com.docker.compose.project"] ?? labels["devcontainer.config_file"].split("/").slice(-3, -2)[0];
+    const user = chosenUsers()[project0] ?? defaultUser;
     // Earlier versions named containers by their alias on the herdr-mesh network; Compose also lists
     // the service name ("app") there, so that one is skipped.
     const meshAlias = (i.NetworkSettings.Networks?.["herdr-mesh"]?.Aliases ?? [])
       .find((a) => a !== name && !i.Id.startsWith(a) && a !== labels["com.docker.compose.service"]);
-    const project = labels["com.docker.compose.project"] ?? labels["devcontainer.config_file"].split("/").slice(-3, -2)[0];
+    const project = project0;
     const alias = (labels["herdr.machine"] ?? meshAlias ?? project.replace(/_devcontainer$/, ""))
       .toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 32);
     return {
@@ -57,6 +62,7 @@ async function discover() {
       project,
       allowed: allowed().includes(project),
       user,
+      defaultUser,
       alias,
       problems: SAFE.test(user) && SAFE.test(name) ? [] : [`unsupported user or container name: ${user} ${name}`],
     };
@@ -75,6 +81,15 @@ async function ensureMachine(list, c, running) {
   if (m) await exec("hc", ["machine", "rm", c.alias]);
   const r = await exec("hc", ["machine", "add", "--via", target, "--name", c.alias, "--install", "--json"], { timeout: 180_000 });
   return r.code === 0 ? (m ? "paired again" : "added") : (parse(r.stdout, null)?.error?.message ?? r.stderr.trim() ?? "add failed");
+}
+
+// The container's login users (root and uid 1000 up, with a login shell): what "Connect as" offers.
+async function loginUsers(c) {
+  const r = await docker(["exec", c.id, "sh", "-c", "getent passwd 2>/dev/null || cat /etc/passwd"]);
+  const users = r.stdout.split("\n").map((l) => l.split(":"))
+    .filter(([name, , uid, , , , shell]) => SAFE.test(name ?? "") && (uid === "0" || (+uid >= 1000 && +uid < 65534)) && !/(nologin|false)$/.test(shell ?? ""))
+    .map(([name]) => name);
+  return [...new Set([c.defaultUser, ...users, c.user])].filter((x) => SAFE.test(x));
 }
 
 // The container's herdr-core identity, if it has one.
@@ -144,6 +159,7 @@ export default class DevContainers extends View {
           const script = (await readTextFile(`${MOD_DIR}/herdr-send`))?.trimEnd();
           const list = parse((await exec("hc", ["machine", "ls", "--json"])).stdout, {}).machines ?? [];
           for (const c of live) {
+            c.users = await loginUsers(c);
             c.core = await coreId(c);
             c.host = await ensureMachine(list, c, running);
             if (c.host === "added" || c.host === "paired again") {
@@ -176,6 +192,16 @@ export default class DevContainers extends View {
     this.sync(cx);
   }
 
+  // Reach a compose project as `user`; the next sync re-adds its machine as that user.
+  setUser(c, user, cx) {
+    const map = { ...chosenUsers() };
+    if (user === c.defaultUser) delete map[c.project];
+    else map[c.project] = user;
+    setShared(USERS, map);
+    for (const x of this.cs) if (x.project === c.project) x.user = user;
+    this.sync(cx);
+  }
+
   render() {
     const t = theme();
     const ok = (s) => ["connected", "connecting", "added", "paired again"].includes(s);
@@ -196,6 +222,16 @@ export default class DevContainers extends View {
         .when(!c.allowed, (el) => el.child(line(
           `Not linked. Allowing adds it as a Herdr machine and lets it message terminals that accept messages (project ${c.project}).`)))
         .when(c.allowed, (el) => el
+          .when((c.users ?? []).length > 1, (el) => el.child(h_flex().gap(6).items_center().flex_wrap()
+            .child(div().text_color(t.dim).child("Connect as"))
+            .children(c.users.map((u) => {
+              const on = u === c.user;
+              return div().id(`dc-user-${c.id}-${u}`).px(8).py(1).rounded(5).border(1)
+                .border_color(on ? t.foreground : t.border).text_color(on ? t.foreground : t.muted)
+                .when(!on, (b) => b.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .on_click((_e, cx) => this.setUser(c, u, cx)))
+                .child(u + (u === c.defaultUser ? " (default)" : ""));
+            }))))
           .child(line(`Herdr machine: ${c.host ?? "—"}`))
           .children(c.problems.map((p) => line(p, t.blocked))));
     };

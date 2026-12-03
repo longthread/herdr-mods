@@ -1,1 +1,7 @@
-{ "place": "none", "title": "Dev containers" }
+{
+  "place": "none",
+  "title": "Dev containers",
+  "palette": [
+    { "title": "Dev containers", "command": "tab.new", "args": { "mod": "devcontainers", "name": "Dev containers" }, "words": "docker devcontainer herdr-bus" }
+  ]
+}

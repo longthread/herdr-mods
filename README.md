@@ -111,6 +111,18 @@ Both commands are only for you to type. Claude uses the skill instead.
 Install it in each container where Claude should handle messages, as well as
 on your computer.
 
+### Which user it connects as
+
+By default, the mod reaches a container as its dev container user
+(`remoteUser`, else `containerUser`, else `vscode`). An allowed card has a
+**Connect as** row listing the container's login users, meaning `root` and
+users with uid 1000 or above that have a login shell. Click one to re-add the
+machine as that user. The choice is kept per compose project.
+
+Each user has its own herdr-core in the container. Terminals started as the
+previous user keep running, but Herdr no longer shows them until you switch
+back.
+
 ### Machine names
 
 A container is named after its compose project, without `_devcontainer`. To

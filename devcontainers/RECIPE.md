@@ -23,7 +23,13 @@ theme's `muted` color on `background`:
   fill, 1px `border`). Its first line has an 8px status dot, the machine name
   (semibold, `foreground`), then `<container name> · <user>` in `dim`. A
   **Stop linking** or **Allow** button sits at the right.
-  - Allowed cards add "Herdr machine: <state>" and any problems in `blocked`.
+  - Allowed cards add a **Connect as** row: "Connect as" in `dim`, then one
+    small button per login user (8×1px padding, 5px radius, 1px border), with
+    the default marked "(default)". The chosen user's button has a
+    `foreground` border and text and isn't clickable. The others have a
+    `border`-colored border and `muted` text, and `hover` on hover. The row is
+    hidden when there's only one user. Then the card shows "Herdr machine:
+    <state>" and any problems in `blocked`.
   - Cards that aren't allowed show one line instead: "Not linked. Allowing
     adds it as a Herdr machine and lets it message terminals that accept
     messages (project <compose project>)."
@@ -61,6 +67,13 @@ theme's `muted` color on `background`:
      `hc run --bg --no-parent --name herdr-bus --label herdr-bus-relay=1 -- python3 <mod folder>/relay.py`.
 - Every step is idempotent, has a timeout, and leaves a problem line on the
   card instead of stopping the others.
+- **Connect as:** the users offered are the container's `getent passwd` (else
+  `/etc/passwd`) entries with uid 0 or 1000–65533, a shell other than
+  `nologin`/`false`, and a name matching `[A-Za-z0-9_.-]+`. The default user
+  and the current user are always offered. Clicking one stores it in shared
+  state `devcontainers.users` (`{ "<compose project>": "<user>" }`; choosing
+  the default removes the entry) and syncs. The new target makes
+  `ensureMachine` remove the machine and add it again as that user.
 - **The machine name** is the container's `herdr.machine` label. Failing that,
   it's the container's alias on the `herdr-mesh` network, which earlier
   versions used (not the container name, id or compose service name). Failing
@@ -144,7 +157,10 @@ theme's `muted` color on `background`:
   after the pane closes. If it stops, it's started again by the next sync,
   which needs the pane open. `hc run --keep` would restart a shell, not the
   relay, so it isn't used.
-- **Limits:** the dev user comes from `devcontainer.metadata`
+- **Each user has its own herdr-core.** Switching users swaps the machine
+  onto that user's core. Terminals started as the other user keep running in
+  the container, but Herdr doesn't show them.
+- **Limits:** the default user comes from `devcontainer.metadata`
   (`remoteUser`/`containerUser`, default `vscode`). A machine name already
   taken by another target shows "name taken by …". `hc machine add --install`
   waits up to 180 seconds per machine. Image-based dev containers get a new
