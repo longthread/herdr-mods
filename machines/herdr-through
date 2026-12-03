@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""herdr-through <machine> --name <inner>: an hc --via transport to a machine of a machine.
+
+hc can't reach the machines another computer has added. This reaches one anyway: it connects to
+<machine> the way this computer's hc does (its ssh target, or its own --via command), and there
+looks up how <machine>'s hc reaches <inner> right now (`hc machine ls`: its --via line, or ssh to
+its target) and runs that. Looking it up on every connection means a change there (a rebuilt
+container, another user) needs nothing here. hc appends the line to run as the last argument;
+it's quoted for every shell on the way. The far side needs python3.
+
+  hc machine add --via 'herdr-through ap-box --name web' --name ap-box-web
+
+Also accepted: herdr-through <machine> <inner command, base64> (a fixed copy; older links).
+
+Installed by the Herdr app machines mod as ~/.local/bin/herdr-through.
+"""
+import base64, binascii, json, os, re, shlex, subprocess, sys
+
+NAME = re.compile(r"^[\w.-]+$")
+# hc's own ssh options, so a link behaves like hc's connection: never prompts, notices a dead peer.
+SSH = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
+       "-o", "ServerAliveCountMax=4"]
+
+
+def via_line(via, line):
+    """What `hc machine add --via` runs: the via line with `line` as its last argument."""
+    return ["sh", "-c", via + ' "$1"', "sh", line]
+
+
+def transport(m, remote):
+    """argv running the shell line `remote` on machine m (an `hc machine ls` entry)."""
+    if m.get("via"):
+        return via_line(m["target"], remote)
+    target = m["target"]
+    # shortcut: user@host:port only; an IPv6 literal target isn't split.
+    host, _, port = target.rpartition(":") if re.search(r":\d+$", target) and target.count(":") == 1 else (target, "", "")
+    return SSH + (["-p", port] if port else []) + ["--", host, remote]
+
+
+# Runs on the middle machine: argv[1] the inner machine's name, argv[2] hc's line.
+LOOKUP = r"""
+import json, os, re, subprocess, sys
+name, line = sys.argv[1], sys.argv[2]
+r = subprocess.run(["hc", "machine", "ls", "--json"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+m = next((x for x in json.loads(r.stdout or "{}").get("machines", []) if x.get("name") == name), None)
+if not m:
+    sys.exit(f"herdr-through: this machine has no machine called {name}")
+if m.get("via"):
+    inner = m["target"]
+else:
+    t = re.fullmatch(r"([\w.@-]+?)(?::(\d+))?", m["target"])
+    if not t:
+        sys.exit(f"herdr-through: unsupported ssh target for {name}: {m['target']}")
+    inner = "ssh -T -o BatchMode=yes" + (f" -p {t[2]}" if t[2] else "") + " -- " + t[1]
+os.execvp("sh", ["sh", "-c", inner + ' "$1"', "sh", line])
+"""
+
+
+def main(args):
+    if len(args) == 4 and args[1] == "--name" and NAME.match(args[0]) and NAME.match(args[2]):
+        machine, _, name, line = args
+        remote = shlex.join(["sh", "-c", 'PATH="$HOME/.local/bin:$PATH"; exec python3 -c "$0" "$@"', LOOKUP, name, line])
+        return run_on(machine, remote)
+    if len(args) != 3 or not NAME.match(args[0]):
+        sys.exit(__doc__)
+    machine, encoded, line = args
+    try:
+        inner = base64.b64decode(encoded, validate=True).decode()
+    except (binascii.Error, UnicodeDecodeError):
+        sys.exit("herdr-through: the command isn't base64")
+    run_on(machine, shlex.join(via_line(inner, line)))
+
+
+def run_on(machine, remote):
+    """Execs the shell line `remote` on this computer's machine <machine>."""
+    r = subprocess.run(["hc", "machine", "ls", "--json"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    m = next((x for x in json.loads(r.stdout or "{}").get("machines", []) if x.get("name") == machine), None)
+    if not m:
+        sys.exit(f"herdr-through: no machine called {machine}")
+    argv = transport(m, remote)
+    os.execvp(argv[0], argv)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

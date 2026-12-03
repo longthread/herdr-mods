@@ -22,6 +22,11 @@ reconnects at once.
     right: **Log in** for `needs_login`, **Reconnect** for anything else,
     and "Opening…" while its tab opens.
 - With no machines: "No other machines. Add one with hc machine add."
+- **On your other machines** (only when there are any): a heading in
+  `foreground`, then one bordered row per machine that one of your machines
+  has added and this computer hasn't:
+  - its name (semibold), and "on <machine> · <state>" in `dim`;
+  - an **Add here** button ("Adding…" while it runs).
 - **Footer** (11px, `dim`): "Log in opens a tab where ssh can ask for your
   password or open the browser, then reconnects."
 
@@ -46,6 +51,28 @@ reconnects at once.
        the machine is connected, the tab closes after 2 seconds. Otherwise it
        says "<name> is still not connected (<state>)" and waits for Enter.
        `hc machine login` exits 0 even when the login didn't work.
+- **Finding machines of machines:** on open, and then at most once a minute,
+  it runs `hc machine ls --json` on every connected machine
+  (`exec(…, { on })`). It drops the ones whose `id` is this computer's (from
+  `~/.local/state/herdr-core/default/core.json`) or already in this
+  computer's list. A container reached from two computers has the same id on
+  both.
+- **Add here:**
+  - It installs `herdr-through` as `~/.local/bin/herdr-through` (when it
+    differs).
+  - It runs `hc machine add --via '<home>/.local/bin/herdr-through <machine>
+    --name <name>' --name <machine>-<name>` (lowercased, other characters as
+    `-`, at most 32), then shows a toast.
+- **herdr-through** (Python 3) looks up the middle machine in `hc machine ls`.
+  It then execs either its ssh (with hc's own options: `-T`, `BatchMode=yes`,
+  `ConnectTimeout=10`, keep-alives) or its via line.
+- **On the middle machine**, in that same connection, a short `python3` step
+  reads that machine's `hc machine ls`. It takes the inner machine's `--via`
+  line, or `ssh -T -o BatchMode=yes [-p <port>] -- <host>` for an ssh target
+  (which must match `[A-Za-z0-9_.@-]+`). Then it runs
+  `sh -c '<that command> "$1"' sh <hc's line>`. Looking it up on every
+  connection means a rebuilt container or another **Connect as** user there
+  needs nothing here.
 - **`login --host <host>`** finds the ssh machines whose `ssh -G <target>`
   hostname is `<host>`, and opens a tab for each. The NetBird wrapper's
   notification uses it.
@@ -95,6 +122,11 @@ reconnects at once.
 - **NetBird keeps no logins by default.** Then the tab's login can't serve
   herdr-core's next connection. Set `netbird up --ssh-jwt-cache-ttl 600`. The
   far end refuses tokens older than 10 minutes.
+- **Each added machine is one more connection** to the middle machine. That's
+  plain ssh with keys over a private network (NetBird's network included), but
+  a middle machine behind NetBird SSH would ask for a login per connection.
+- **The middle machine needs `python3`**, and an inner machine renamed there
+  breaks the link: add it again under the new name.
 - **Names go into a shell line:** machine names and ssh targets must match
   `[A-Za-z0-9_.@-]+`, or `login` refuses.
 
@@ -106,6 +138,10 @@ reconnects at once.
   either opens a `login-<name>` tab. Once the login works, the machine shows
   connected and the tab closes.
 - A login that fails leaves the tab open with the reason.
+- **On your other machines** lists a dev container that another of your
+  machines has added, and leaves out the ones you already have. **Add here**
+  makes `<machine>-<name>` connected here, with the same id. Its terminals show
+  in `hc ls`, and they're the same terminals the other machine sees.
 - With the wrapper installed, `ssh <netbird host> true </dev/null` fails at
   once with "Permission denied (NetBird SSO login needed …)", and shows one
   notification. The same `ssh` in a terminal opens NetBird's browser login.

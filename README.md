@@ -321,12 +321,23 @@ connected.
   by itself when the machine is connected, and stays open otherwise.
 - **Reconnect:** the same button reads **Reconnect** for a machine that's
   down for another reason.
+- **On your other machines:** each Herdr app only sees the machines its own
+  computer has added. Say your laptop has added a server, and the server has
+  added a dev container. Then the container's spaces don't show on your
+  laptop. This section lists those machines (each connected machine's own
+  `hc machine ls`, minus the ones you already have, matched by machine id).
+  **Add here** adds one as `<machine>-<name>`. It's reached through that
+  machine with `herdr-through`: your computer's own connection to the
+  machine, then the command the machine uses for it, looked up on every
+  connection (so a rebuilt container needs nothing here). It's the same machine,
+  so its spaces and terminals show in both apps. No login is needed beyond
+  what reaching the middle machine already takes.
 
 ### Install
 
 ```sh
 mkdir -p ~/.config/herdr-app/mods/machines
-cp herdr-mods/machines/{main.js,login,mod.json} ~/.config/herdr-app/mods/machines/
+cp herdr-mods/machines/{main.js,login,mod.json,herdr-through} ~/.config/herdr-app/mods/machines/
 herdr-app check ~/.config/herdr-app/mods/machines
 ```
 
@@ -378,7 +389,8 @@ devcontainers/      main.js, mod.json (the mod), relay.py (the relay), herdr-sen
                     herdr-hop (reaches Podman and Incus),
                     RECIPE.md, preview.png
 port-forward/       main.js (the panel), link.js (the link handler), portfwd.py (forwarding), mod.json, RECIPE.md
-machines/           main.js (the panel), login (opens a login tab), mod.json, netbird-ssh-quiet (optional ssh wrapper), RECIPE.md
+machines/           main.js (the panel), login (opens a login tab), herdr-through (reaches a machine of a machine), mod.json,
+                    netbird-ssh-quiet (optional ssh wrapper), RECIPE.md
 plugins/herdr-bus/  the Claude Code plugin: skill, commands, the incoming-message hook
 .claude-plugin/     marketplace.json, so the repo installs as a plugin marketplace
 ```
