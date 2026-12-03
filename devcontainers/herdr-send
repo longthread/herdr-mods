@@ -1,0 +1,39 @@
+#!/bin/sh
+# herdr-send <to> <message>: message a Herdr terminal through the herdr-bus relay on your computer.
+#   <to>  t7 or a name: a terminal on your computer. machine/t7: one in another linked dev container.
+# The recipient must accept messages (hc label <t> herdr-bus=on). Exits 0 only once it's delivered.
+# Installed by the Herdr app devcontainers mod; replaced on every sync.
+[ $# -ge 2 ] || { echo "usage: herdr-send <t7|name|machine/t7> <message>" >&2; exit 2; }
+to=$1; shift
+case $to in '' | *[!a-z0-9_/#-]*) echo "herdr-send: bad address: $to" >&2; exit 2 ;; esac
+from=${HC_TERMINAL_ID:-}
+case $from in *[!a-z0-9_-]*) from= ;; esac
+PATH="$HOME/.local/bin:$PATH"
+doc=bus-out-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+b64=$(printf %s "$*" | base64 | tr -d '\n')
+rpc() { printf '{"jsonrpc":"2.0","id":1,"method":"%s","params":%s}\n' "$1" "$2" | hc connect 2>/dev/null; }
+
+tmp=$(mktemp -d) && mkfifo "$tmp/ev" || exit 1
+hc events --doc "$doc" --json >"$tmp/ev" 2>/dev/null &
+ev=$!
+(sleep 30; kill $ev 2>/dev/null) &
+dog=$!
+result=
+while IFS= read -r line; do
+    case $line in
+        # Subscribed: write the message. The relay answers by writing version 2.
+        *'"terminals"'*) rpc doc.set "{\"name\":\"$doc\",\"version\":0,\"value\":{\"to\":\"$to\",\"from\":\"$from\",\"b64\":\"$b64\"}}" >/dev/null ;;
+        *'"version":2'*)
+            result=$(rpc doc.get "{\"name\":\"$doc\"}" | sed -n 's/.*"result":"\([^"]*\)".*/\1/p')
+            break ;;
+    esac
+done <"$tmp/ev"
+kill $ev $dog 2>/dev/null
+for v in 1 2; do rpc doc.set "{\"name\":\"$doc\",\"version\":$v,\"value\":null}" >/dev/null; done
+rm -rf "$tmp"
+
+case $result in
+    delivered) echo "delivered to $to" ;;
+    '') echo "herdr-send: no answer from the herdr-bus relay on your computer (is this container linked in the Herdr app's Dev containers mod?)" >&2; exit 1 ;;
+    *) echo "herdr-send: $result" >&2; exit 1 ;;
+esac

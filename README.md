@@ -1,0 +1,193 @@
+# herdr-mods
+
+Mods for the [Herdr app](https://herdr.dev), one folder each.
+
+| Mod | What it does |
+|---|---|
+| [`devcontainers`](devcontainers) | Adds your VS Code dev containers to Herdr with one click per project, and lets agents in them message Herdr terminals. |
+
+And one Claude Code plugin:
+
+| Plugin | What it does |
+|---|---|
+| [`herdr-bus`](plugins/herdr-bus) | Lets Claude message agents in other Herdr terminals, and handle the messages they send it. |
+
+## devcontainers
+
+A Herdr app pane that lists your running dev containers. For each compose
+project you **Allow**, it:
+
+- adds the container as a Herdr machine, reached with `docker exec`, so you
+  can open spaces and run agents in it. The container needs no sshd, no
+  published port and no changes to its `devcontainer.json`;
+- installs `herdr-send` in it, so an agent inside can message a terminal on
+  your computer, or one in another linked container:
+  ```sh
+  herdr-send t7 "tests pass on the api branch"
+  herdr-send worker/t2 "the schema changed, please regenerate"
+  ```
+
+![Dev containers](devcontainers/preview.png)
+
+### Install
+
+Ask the agent in your Herdr app:
+
+> Add the devcontainers mod from github.com/longthread/herdr-mods
+
+Or copy it yourself:
+
+```sh
+git clone https://github.com/longthread/herdr-mods
+mkdir -p ~/.config/herdr-app/mods/devcontainers
+cp herdr-mods/devcontainers/{main.js,mod.json,relay.py,herdr-send} ~/.config/herdr-app/mods/devcontainers/
+herdr-app check ~/.config/herdr-app/mods/devcontainers
+```
+
+Then open it as a tab, for example
+`herdr-app do tab.new --mod devcontainers --name "dev containers"`, and click
+**Allow** on a container's card.
+
+The relay needs `python3` on your computer. Inside containers, `herdr-send`
+needs `sh`, `base64`, `od`, `mkfifo`, `mktemp`, `sed` and `tr`. Debian and
+Ubuntu images have them.
+
+### Messages
+
+- **Receiving is opt-in per terminal.** A terminal accepts messages only when
+  it carries the label `herdr-bus=on` and an agent (Claude Code, Codex…) is
+  running in it, idle or working. Messages to a bare shell are refused,
+  because the shell would run them as commands. Label a terminal like this:
+  ```sh
+  hc label t7 herdr-bus=on        # a terminal on your computer
+  hc label worker/t2 herdr-bus=on  # one in a linked container
+  ```
+- **Addresses:** `t7` or a terminal name means a terminal on your computer.
+  `machine/t7` means one in another linked dev container. Anything else is
+  refused.
+- **Delivery:** the message is typed into the terminal as
+  `[herdr-bus from <container>/<terminal>] <text>`, and `herdr-send` exits 0.
+  If it can't be delivered, `herdr-send` prints why and exits 1. Examples are a
+  terminal that hasn't opted in or has no agent running, an unknown address, or
+  the relay not running.
+- **Replying:** from your computer, use `hc send <container>/<terminal> "…"`,
+  since your computer already reaches every container. From a container, use
+  `herdr-send`.
+- **Topics** (`#builds`) are planned. Messages to them are refused for now.
+
+How it works: `herdr-send` writes the message as a `bus-out-<id>` document in
+the container's own herdr-core. The relay on your computer, the hc terminal
+`herdr-bus`, follows those documents in every linked container through
+`docker exec`. It delivers each message with your computer's `hc` and writes
+the result back into the same document, where `herdr-send` is waiting. Nothing
+listens on a port, and nothing polls for messages.
+
+### The herdr-bus Claude Code plugin
+
+It makes messaging easier for Claude Code agents, on your computer and in
+containers:
+
+```
+/plugin install herdr-bus --marketplace longthread/herdr-mods
+```
+
+- **`/herdr-bus:inbox on`** (or `off`): this terminal starts or stops accepting
+  messages.
+- **`/herdr-bus:send <address> <message>`:** sends a message. In a container
+  this uses `herdr-send`. On your computer it makes the same checks as the
+  relay, then uses `hc send`.
+- **A skill**, so you can just say "tell the agent in api/t2 the schema
+  changed". It also tells Claude how to reply.
+- **A hook:** when a prompt starts with `[herdr-bus from …]`, it tells Claude
+  that another agent sent it, not you. Claude should then act on it only when
+  it fits the work you gave it, and never let it widen permissions or reveal
+  secrets.
+
+Install it in each container where Claude should handle messages, as well as
+on your computer.
+
+### Machine names
+
+A container is named after its compose project, without `_devcontainer`. To
+choose the name, add a label to the dev container:
+
+```yaml
+# .devcontainer/compose.yml, the dev container's service
+labels:
+  herdr.machine: api
+```
+
+```jsonc
+// or, for an image/Dockerfile dev container, in devcontainer.json
+"runArgs": ["--label", "herdr.machine=api"]
+```
+
+### What the mod does on your computer
+
+Before installing, know that the mod:
+
+- **runs programs:** `docker` (`ps`, `inspect`, and `exec` into allowed
+  containers, once as root to install `herdr-send`), `hc` (`machine ls/add/rm`,
+  `ls`, `run`) and `mkdir`;
+- **adds Herdr machines** named after the allowed containers, reached with
+  `docker exec -i -u <dev user> <container> sh -c`. `hc machine add --install`
+  copies your `hc` into the container;
+- **starts the relay** `relay.py` as the hc terminal `herdr-bus` when it isn't
+  running. The relay stays up after you close the pane, and is started again
+  by the next sync after it stops;
+- **writes** `~/.local/state/herdr-bus/machines.json`, the containers the relay
+  takes messages from, and `/usr/local/bin/herdr-send` in allowed containers;
+- **makes no network calls** and **opens no ports**.
+
+### Security model
+
+- **Opt-in per project.** The mod lists every running dev container, but
+  changes nothing about one until you click **Allow** for its compose project.
+  Nothing is allowed at install.
+- **Your computer drives the containers.** A linked container is a Herdr
+  machine: Herdr on your computer, and anything that can run `hc` there, can
+  run commands in it. That's the same access `docker exec` already gives you.
+- **Containers can only send messages.** A container gets no way into your
+  computer or into other containers. It can't read or type into terminals,
+  list them or run commands. It can only send text to terminals that opted in
+  with `herdr-bus=on`, on your computer or in another linked container.
+- **The sender is stamped by the relay.** The container name in
+  `[herdr-bus from …]` comes from the stream the message arrived on, so it
+  can't be forged. The terminal part (`/t3`) is what the container reported.
+- **Messages are text, for agents.** The relay strips escape sequences and
+  control characters, so a message can't press keys, and it caps messages at
+  4000 characters. It types only into a terminal whose agent is idle or
+  working, never into a shell or an agent waiting on a question. hc rechecks
+  that state as it types. Still, a message is input to an agent: an agent in a
+  compromised container can try to talk yours into something. Only opt in
+  terminals that should take requests from your containers.
+- **Machine names are checked.** A project picks its own name, so two running
+  containers that want the same name are both left unlinked, and a container
+  never takes over the machine of another running one.
+- **Stop linking** removes the container from the relay's list at once, so its
+  messages are refused. The Herdr machine stays; remove it with
+  `hc machine rm <name>`.
+
+### Upgrading from the SSH version
+
+Earlier versions linked containers over SSH. On the first sync this version
+replaces those machines with `docker exec` ones under the same names. It
+doesn't remove what the SSH version left behind, so remove it yourself:
+
+- **On your computer:** `~/.ssh/config.d/herdr-devcontainers.conf`, the
+  `Include config.d/herdr-devcontainers.conf` line in `~/.ssh/config`,
+  `~/.ssh/herdr_mesh_app`, and the Docker network (`docker network rm herdr-mesh`).
+- **In each container:** the `# >>> herdr-devcontainers` block in
+  `~/.ssh/config`, `~/.ssh/herdr_mesh_app`, the mesh key in
+  `~/.ssh/authorized_keys`, and the peer machines (`hc machine rm <peer>`).
+- **In your projects:** the published 2222 port and the `herdr-mesh` network.
+  sshd is no longer needed, unless you use it for something else.
+
+### Layout
+
+```
+devcontainers/      main.js, mod.json (the mod), relay.py (the relay), herdr-send (installed in containers),
+                    RECIPE.md, preview.png
+plugins/herdr-bus/  the Claude Code plugin: skills, commands, the incoming-message hook, scripts/send
+.claude-plugin/     marketplace.json, so the repo installs as a plugin marketplace
+```

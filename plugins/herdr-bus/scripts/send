@@ -1,0 +1,5 @@
+#!/bin/sh
+# send <to> <message>: in a dev container linked by the Herdr devcontainers mod, herdr-send;
+# on your computer, the same checks the relay makes, then hc send.
+if command -v herdr-send >/dev/null 2>&1; then exec herdr-send "$@"; fi
+exec python3 "$(dirname "$0")/host-send.py" "$@"

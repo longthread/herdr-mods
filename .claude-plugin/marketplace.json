@@ -1,0 +1,14 @@
+{
+  "name": "herdr-mods",
+  "description": "Mods and plugins for the Herdr app.",
+  "owner": {
+    "name": "longthread"
+  },
+  "plugins": [
+    {
+      "name": "herdr-bus",
+      "source": "./plugins/herdr-bus",
+      "description": "Message agents in other Herdr terminals, on your computer or in linked dev containers, through the devcontainers mod's herdr-bus relay."
+    }
+  ]
+}

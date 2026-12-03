@@ -1,0 +1,168 @@
+# Dev containers
+
+A pane that lists your running VS Code dev containers and adds the ones you
+allow to this Herdr app as machines, reached with `docker exec`. It also runs a
+small relay so that agents inside those containers can message Herdr terminals
+that accept messages, with `herdr-send`. Linking is opt-in per compose project.
+
+![Dev containers](preview.png)
+
+## What you see
+
+One pane, top to bottom, 16px padding, 10px between rows, 13px text in the
+theme's `muted` color on `background`:
+
+- **Header row:** "Dev containers" (15px, semibold, `foreground`); then the
+  sync status in `dim` ("starting…", "synced 14:05 · relay running", "no dev
+  containers running · relay running" or "sync failed: …"), truncated; then a
+  **Sync** button on the right (10×3px padding, 5px radius, 1px `border`; it
+  reads "Syncing…" while a sync runs).
+- **One line of help** in `dim`: "Adds the dev containers you allow as Herdr
+  machines, and relays their herdr-send messages. Syncs every minute."
+- **One card per running dev container** (12px padding, 6px radius, `surface`
+  fill, 1px `border`). Its first line has an 8px status dot, the machine name
+  (semibold, `foreground`), then `<container name> · <user>` in `dim`. A
+  **Stop linking** or **Allow** button sits at the right.
+  - Allowed cards add "Herdr machine: <state>" and any problems in `blocked`.
+  - Cards that aren't allowed show one line instead: "Not linked. Allowing
+    adds it as a Herdr machine and lets it message terminals that accept
+    messages (project <compose project>)."
+
+## How it behaves
+
+- **The status dot:**
+  - `dim`: not allowed.
+  - `working`: a sync is running and the container has no machine state yet.
+  - `done`: no problems, and the machine is connected, connecting, added or
+    paired again.
+  - `blocked`: anything else.
+- **Syncing:** a sync runs on open, then every 60 seconds, and on **Sync**. A
+  sync never overlaps another one.
+- **Allow / Stop linking** apply to the whole compose project, and the choice
+  is kept in shared state `devcontainers.allow`. Stop linking takes the
+  container off the relay's list at the next sync, which runs at once. The
+  Herdr machine stays.
+- **Each sync works on every running container labelled
+  `devcontainer.config_file`.** For the allowed ones, in this order:
+  1. adds the container as Herdr machine `<name>` with
+     `hc machine add --via 'docker exec -i -u <dev user> <container> sh -c' --name <name> --install`.
+     It pairs again when the machine isn't connected and the container's
+     herdr-core identity changed (a rebuild), or when its container name
+     changed. It also replaces a machine of the same name that this mod added
+     over SSH (target `<name>-dc`). It shows a "<name>: added" toast;
+  2. installs `herdr-send` as `/usr/local/bin/herdr-send`, as root, only when
+     the file differs;
+  3. writes `~/.local/state/herdr-bus/machines.json`
+     (`{ "<name>": "<via command>" }`, the connected ones only, `{}` when
+     there are none). This happens on every sync, even with nothing linked;
+  4. when something is linked and `relay.py` exists, starts the relay if no
+     live terminal carries the label `herdr-bus-relay=1`:
+     `hc run --bg --no-parent --name herdr-bus --label herdr-bus-relay=1 -- python3 <mod folder>/relay.py`.
+- Every step is idempotent, has a timeout, and leaves a problem line on the
+  card instead of stopping the others.
+- **The machine name** is the container's `herdr.machine` label. Failing that,
+  it's the container's alias on the `herdr-mesh` network, which earlier
+  versions used (not the container name, id or compose service name). Failing
+  that, it's the compose project without `_devcontainer`. In every case it's
+  lowercased, runs of other characters become `-`, and it's cut to 32
+  characters.
+- **Messages:**
+  - `herdr-send <to> <text>` subscribes to `hc events --doc bus-out-<id>`
+    in its own container. Once subscribed, it writes the document through
+    `hc connect` (`doc.set`, version 0) as `{to, from: $HC_TERMINAL_ID, b64}`,
+    then waits up to 30 seconds for version 2. It prints the `result`, deletes
+    the document, and exits 0 only on "delivered".
+  - The relay follows `hc events --doc "bus-out-*"` in every listed machine
+    through its via command. It re-reads `machines.json` when the file
+    changes, checked every 5 seconds, and reconnects a stream 5 seconds after
+    it ends.
+  - For each new document the relay:
+    1. resolves `to`. `t7` or a name is a terminal on this computer, and
+       `machine/t7` must name a listed machine. `#topic` is refused for now,
+       and resolving returns a list so topics can map to labelled terminals
+       later;
+    2. checks the recipient's label `herdr-bus=on`, and that `terminal.get`
+       shows an agent (`status.app`) whose state is `idle` or `working`;
+    3. strips control characters other than tab and newline, and caps the
+       text at 4000 characters;
+    4. sends `[herdr-bus from <machine>/<from>] <text>` with `terminal.send`,
+       passing that state as `if` and never `force`. Each hc call times out
+       after 20 seconds, under `herdr-send`'s 30;
+    5. writes `result` ("delivered" or "not delivered: <why>") back with
+       `doc.set` at version 1.
+
+## Built from
+
+- `mods/devcontainers/main.js` (a `View`), `mod.json`
+  `{ "place": "none", "title": "Dev containers" }`, `relay.py` (Python 3
+  standard library only) and `herdr-send` (POSIX `sh`, `base64`, `od`,
+  `mkfifo`). There are no props and no keys.
+- **From `herdr`:** `exec`, `home`, `appHome`, `checking`, `readTextFile`,
+  `writeTextFile`, `notify`, `theme`, `shared`, `setShared`. From `gpui-kit`:
+  `View`, `div`; from `gpui-base`: `h_flex`, `v_flex`. Timers: `cx.timer.every`;
+  async work: `cx.spawn`.
+- **Programs it runs:** `docker` (`ps`, `inspect`, `exec`), `hc`
+  (`machine ls/add/rm`, `ls`, `run`) and `mkdir`. The relay runs `hc connect`
+  (`terminal.get`, `terminal.send`, `doc.get`/`doc.set` with `on`) and the via
+  commands.
+- **Files it writes outside its folder:** `~/.local/state/herdr-bus/machines.json`
+  on this computer, and `/usr/local/bin/herdr-send` in allowed containers.
+
+## Watch out
+
+- **Security:**
+  - A linked container is a Herdr machine, so this computer can run anything
+    in it.
+  - A container can only send text, and only to terminals labelled
+    `herdr-bus=on`, here or in another linked container.
+  - The relay stamps the machine part of the sender from the stream the
+    message came on. The terminal part is self-reported.
+  - Text can still talk an agent into things, so opt terminals in sparingly.
+  - Nothing is linked until you click Allow (`FIRST_ALLOWED` is `[]`).
+- **Never deliver to a bare shell.** The text plus Enter would run as a
+  command (`[herdr-bus from …] x; touch file` runs `touch`). Hence the agent
+  check, and the `if` that makes hc refuse when the agent exited in between.
+- **Names are chosen by projects.** Running containers that want the same
+  machine name all get a problem line and none is linked. A machine with a
+  `docker exec` target is replaced only when its container is this one or
+  isn't running.
+- **The user and container names go into a shell line** (the via command).
+  Cards whose names aren't `[A-Za-z0-9_.-]+` show a problem and aren't linked.
+- **Killing a stream:** the relay starts each stream as
+  `exec <via> '<command>'`. Without `exec`, killing the shell leaves
+  `docker exec` running, and an unlisted container keeps getting its
+  messages through.
+- **Document events carry no snapshot:** a subscriber only sees documents
+  written after it subscribed. That's why `herdr-send` writes only after its
+  own subscription answers, and why messages sent while the relay is down fail
+  instead of waiting.
+- **The relay outlives the pane.** It's an hc terminal, so it keeps running
+  after the pane closes. If it stops, it's started again by the next sync,
+  which needs the pane open. `hc run --keep` would restart a shell, not the
+  relay, so it isn't used.
+- **Limits:** the dev user comes from `devcontainer.metadata`
+  (`remoteUser`/`containerUser`, default `vscode`). A machine name already
+  taken by another target shows "name taken by …". `hc machine add --install`
+  waits up to 180 seconds per machine. Image-based dev containers get a new
+  container name on rebuild, so they're paired again.
+
+## Done when
+
+- `herdr-app check mods/devcontainers` passes.
+- With no dev containers running, the pane says "no dev containers running ·
+  relay …".
+- A running dev container shows a `dim` card saying "Not linked…" and an
+  **Allow** button, and `hc machine ls` doesn't list it.
+- After **Allow**, within one sync:
+  - `hc machine ls` lists `<name>` as connected, with a `docker exec` target;
+  - the card's dot is `done`;
+  - `hc ls --label herdr-bus-relay=1` shows the relay.
+- With `hc label t7 herdr-bus=on` on a terminal running an agent, running
+  `herdr-send t7 hi` in the container
+  prints "delivered to t7", and `t7` receives `[herdr-bus from <name>/…] hi`.
+- To a terminal without the label, `herdr-send` exits 1 with "doesn't accept
+  messages". To a labelled terminal running only a shell, it exits 1 with "has
+  no agent ready to read it", and nothing runs.
+- After **Stop linking**, `herdr-send` from that container exits 1 with "no
+  answer from the herdr-bus relay", and `hc machine ls` still lists the
+  machine.

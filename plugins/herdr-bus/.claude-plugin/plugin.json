@@ -1,0 +1,10 @@
+{
+  "name": "herdr-bus",
+  "version": "0.1.0",
+  "description": "Message agents in other Herdr terminals, on your computer or in linked dev containers, and handle the messages they send you.",
+  "homepage": "https://github.com/longthread/herdr-mods/tree/main/plugins/herdr-bus",
+  "author": {
+    "name": "longthread"
+  },
+  "license": "MIT"
+}
