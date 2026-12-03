@@ -1,0 +1,39 @@
+#!/bin/sh
+# netbird-ssh-quiet <host> <port>: NetBird's ssh ProxyCommand for ssh without a terminal (Herdr's
+# machine links, port forwarding, scripts). Nobody can finish an SSO login there, so when NetBird asks
+# for one this gives up at once instead of opening the browser and hanging, and refuses the host for
+# QUIET seconds, so a reconnect loop makes at most one login request per QUIET.
+# It also shows a desktop notification (at most once per NOTIFY seconds per host) whose Log in button
+# opens a Herdr tab that logs in (the Machines mod's `login` script) and has hc reconnect.
+# NetBird keeps no logins by default: for the tab's login to serve herdr-core's reconnect, this
+# computer needs `netbird up --ssh-jwt-cache-ttl 600` (the far end refuses tokens over 10 min old).
+host=$1 port=$2
+NETBIRD=${NETBIRD:-/usr/bin/netbird} QUIET=${QUIET:-60} NOTIFY=${NOTIFY:-1800}
+LOGIN=${LOGIN:-$HOME/.config/herdr-app/mods/machines/login}
+stamp=${XDG_RUNTIME_DIR:-/tmp}/netbird-ssh-quiet-$(id -u)-$(printf %s "$host" | tr -c 'A-Za-z0-9.-' _)
+say() { echo "Permission denied (NetBird SSO login needed for $host: run 'ssh $host' in a terminal)" >&2; }
+# Detached, with no fd of ours: ssh and hc wait for its stderr to close.
+alert() {
+    [ -f "$stamp.notified" ] && [ $(( $(date +%s) - $(stat -c %Y "$stamp.notified") )) -lt "$NOTIFY" ] && return
+    command -v notify-send >/dev/null || return
+    touch "$stamp.notified"
+    setsid sh -c '
+        if [ -x "$2" ]; then
+            [ "$(notify-send -a Herdr -A login="Log in" "NetBird login needed" "$1: Herdr reconnects once you log in.")" = login ] &&
+                exec "$2" --host "$1"
+        else
+            notify-send -a Herdr "NetBird login needed" "$1: run ssh $1 in a terminal."
+        fi' _ "$host" "$LOGIN" </dev/null >/dev/null 2>&1 &
+}
+if [ -f "$stamp" ] && [ $(( $(date +%s) - $(stat -c %Y "$stamp") )) -lt "$QUIET" ]; then say; exit 255; fi
+dir=$(mktemp -d) && mkfifo "$dir/err" || exit 255
+pid=$$
+# Watches NetBird's messages; stdin and stdout stay NetBird's, they carry the ssh connection.
+(
+    exec <"$dir/err"; rm -rf "$dir"
+    while IFS= read -r l; do
+        case $l in *"authentication required"* | *"SSO login"*) touch "$stamp"; say; alert; kill "$pid"; exit ;; esac
+        printf '%s\n' "$l" >&2
+    done
+) </dev/null >/dev/null &
+exec "$NETBIRD" ssh proxy --no-browser "$host" "$port" 2>"$dir/err"

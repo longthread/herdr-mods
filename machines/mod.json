@@ -1,0 +1,16 @@
+{
+  "place": "none",
+  "size": 300,
+  "title": "Machines",
+  "palette": [
+    {
+      "title": "Machines",
+      "command": "tab.new",
+      "args": {
+        "mod": "machines",
+        "name": "Machines"
+      },
+      "words": "ssh login reconnect netbird hc machine"
+    }
+  ]
+}

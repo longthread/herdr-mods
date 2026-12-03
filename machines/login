@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""login: opens a Herdr tab that logs in to a machine again, so herdr-core can reconnect.
+
+  login <machine>         the hc machine called <machine>
+  login --host <host>     the hc machines reached over ssh at <host> (netbird-ssh-quiet's notification)
+  login --no-tab ...      start the login terminal without giving it a tab (for tests)
+
+In the tab, for a machine reached over ssh, `ssh <target> true` runs first: herdr-core's own ssh has
+no terminal, so it can't show a password prompt or start a browser (SSO) login. This one can. Then
+`hc machine login <machine>` makes herdr-core reconnect now instead of at its next slow retry.
+"""
+import json, re, subprocess, sys
+
+SAFE = re.compile(r"^[\w.@-]+$")  # machine names and ssh targets go into a shell line
+# Runs in the tab: $1 machine, $2 ssh target ("" for a machine reached with --via).
+IN_TAB = r'''
+if [ -n "$2" ]; then
+    echo "Logging in to $1 ($2)..."
+    ssh "$2" true || { echo; echo "Login to $2 failed. Press Enter to close."; read _; exit 1; }
+fi
+hc machine login "$1"
+# hc machine login exits 0 even when the machine still needs a login: check what it says now.
+state=$(hc machine ls --json | python3 -c 'import json, sys; print(next((m["state"] for m in json.load(sys.stdin)["machines"] if m["name"] == sys.argv[1]), "gone"))' "$1")
+case $state in
+    connected) sleep 2 ;;
+    *) echo; echo "$1 is still not connected ($state). Press Enter to close."; read _; exit 1 ;;
+esac
+'''
+
+
+def hc(*args):
+    r = subprocess.run(["hc", *args, "--json"], capture_output=True, text=True, timeout=30)
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return {"error": {"message": (r.stderr or r.stdout).strip()}}
+
+
+def ssh_host(target):
+    r = subprocess.run(["ssh", "-G", target], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    return next((l.split(None, 1)[1].lower() for l in r.stdout.splitlines() if l.startswith("hostname ")), "")
+
+
+def open_tab(m, tab):
+    target = "" if m.get("via") else m["target"]
+    name, label = m["name"], f"login-{m['name']}"[:32]
+    if not SAFE.match(name) or (target and not SAFE.match(target)):
+        sys.exit(f"login: unsupported machine name or target: {name} {target}")
+    r = hc("run", "--bg", "--no-parent", "--rm", "--name", label, "--", "sh", "-c", IN_TAB, "_", name, target)
+    tid = r.get("address")
+    if not tid:  # already open: show that one
+        tid = next((t["address"] for t in hc("ls").get("terminals", []) if t.get("name") == label), None)
+        if not tid:
+            sys.exit(f"login: {r.get('error', {}).get('message', r)}")
+    print(f"{name}: login terminal {tid}")
+    if tab:
+        subprocess.run(["herdr-app", "do", "terminal.keep", "--terminal", tid, "--place", "tab"], capture_output=True, timeout=30)
+
+
+def main(argv):
+    tab = "--no-tab" not in argv
+    argv = [a for a in argv if a != "--no-tab"]
+    machines = hc("machine", "ls").get("machines", [])
+    if len(argv) == 2 and argv[0] == "--host":
+        host = argv[1].lower()
+        found = [m for m in machines if not m.get("via") and ssh_host(m["target"]) == host]
+        if not found:
+            sys.exit(f"login: no Herdr machine is reached at {host}")
+    elif len(argv) == 1:
+        found = [m for m in machines if m["name"] == argv[0]]
+        if not found:
+            sys.exit(f"login: no machine called {argv[0]}")
+    else:
+        sys.exit(__doc__)
+    for m in found:
+        open_tab(m, tab)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -1,0 +1,111 @@
+# Machines
+
+A panel listing the Herdr machines this computer has added, and whether each
+is connected. A machine that needs a login gets a **Log in** button, and a
+toast that does the same. Logging in happens in a tab, where ssh has a
+terminal for a password prompt or a browser (SSO) login, and then Herdr
+reconnects at once.
+
+<!-- preview.png: not yet taken -->
+
+## What you see
+
+- **Header:** "Machines" (15px, semibold, `foreground`), then, only when
+  listing failed, "can't list machines: …" in `blocked`.
+- **One row per machine** (10×6px padding, 6px radius, `surface` fill, 1px
+  `border`):
+  - an 8px dot: `done` when connected, `working` when connecting, `blocked`
+    otherwise;
+  - the name (semibold, `foreground`), and below it, in `dim`, the state
+    with `_` shown as a space and the ssh target (or "via command");
+  - for a machine that's neither connected nor connecting, a button on the
+    right: **Log in** for `needs_login`, **Reconnect** for anything else,
+    and "Opening…" while its tab opens.
+- With no machines: "No other machines. Add one with hc machine add."
+- **Footer** (11px, `dim`): "Log in opens a tab where ssh can ask for your
+  password or open the browser, then reconnects."
+
+## How it behaves
+
+- **Listing:** `hc machine ls --json` on open and then every 10 seconds.
+- **Toast:** the first time a machine is seen in `needs_login`, it posts a
+  `warning` toast, "<name> needs a login". Clicking it runs the
+  `machines.login` mod command. It doesn't toast again until the machine has
+  connected.
+- **`machines.login`** (the toast's click) logs in to every machine it toasted
+  about that hasn't connected since.
+- **Log in / Reconnect** runs `python3 <mod folder>/login <name>`:
+  - It starts the hc terminal `login-<name>` on this computer, with `--rm`,
+    and gives it a tab (`herdr-app do terminal.keep --place tab`). If that
+    terminal is already running, it shows that one.
+  - **In the tab:**
+    1. For an ssh machine, it runs `ssh <target> true`, where ssh has a
+       terminal: a password prompt, or NetBird's browser login. On failure
+       the tab says so and waits for Enter.
+    2. It runs `hc machine login <name>`, then checks `hc machine ls`. When
+       the machine is connected, the tab closes after 2 seconds. Otherwise it
+       says "<name> is still not connected (<state>)" and waits for Enter.
+       `hc machine login` exits 0 even when the login didn't work.
+- **`login --host <host>`** finds the ssh machines whose `ssh -G <target>`
+  hostname is `<host>`, and opens a tab for each. The NetBird wrapper's
+  notification uses it.
+
+### netbird-ssh-quiet (optional)
+
+- **What it is:** an ssh `ProxyCommand` that `~/.ssh/config` sets for ssh
+  without a terminal to NetBird SSH hosts:
+  `Match exec "test ! -t 0 </proc/$PPID/fd/0" exec "/usr/bin/netbird ssh detect %h %p"`.
+  `Match exec` doesn't get ssh's stdin, so the check reads ssh's own
+  (`$PPID`).
+- **It runs** `netbird ssh proxy --no-browser <host> <port>`, keeping stdin
+  and stdout as the ssh connection.
+- **It watches NetBird's stderr.** On "authentication required" or "SSO
+  login", it:
+  - prints "Permission denied (NetBird SSO login needed for <host>: …)";
+  - kills the proxy;
+  - refuses the host for `QUIET` seconds (60) without running NetBird at all.
+- **hc reads "Permission denied" as `needs_login`**, and then retries slowly.
+- **The notification:** at most once per `NOTIFY` seconds (1800) per host,
+  a detached `notify-send -A login="Log in"`. Clicking it runs
+  `<mods>/machines/login --host <host>`. All its file descriptors are closed,
+  because ssh and hc wait for the proxy's stderr to close.
+- **Stamps** are kept in
+  `$XDG_RUNTIME_DIR/netbird-ssh-quiet-<uid>-<host>{,.notified}`.
+
+## Built from
+
+- **The mod's files:** `main.js` (a `View`), `login` (Python 3 standard
+  library), `mod.json` (`"place": "none"`, `"size": 300`, a **Machines**
+  palette entry that opens a tab). Separately, `netbird-ssh-quiet` (sh).
+- **From `herdr`:** `exec`, `appHome`, `notify` (with `action`), `theme`,
+  `checking`, `nextCommand`. From `gpui-kit`: `View`, `div`; from
+  `gpui-base`: `v_flex`, `h_flex`.
+- **Programs:** `hc` (`machine ls`, `machine login`, `run`, `ls`),
+  `herdr-app do terminal.keep`, `ssh`, `python3`. The wrapper also uses
+  `netbird`, `notify-send` and `setsid`.
+
+## Watch out
+
+- **It only watches while it's shown.** A mod runs only while its tab or
+  panel is visible. The wrapper's desktop notification is what reaches you
+  otherwise.
+- **`hc machine login` can't log in by itself.** It asks herdr-core to
+  reconnect, and herdr-core's ssh has no terminal. That's why the tab runs
+  ssh first.
+- **NetBird keeps no logins by default.** Then the tab's login can't serve
+  herdr-core's next connection. Set `netbird up --ssh-jwt-cache-ttl 600`. The
+  far end refuses tokens older than 10 minutes.
+- **Names go into a shell line:** machine names and ssh targets must match
+  `[A-Za-z0-9_.@-]+`, or `login` refuses.
+
+## Done when
+
+- `herdr-app check mods/machines` passes.
+- The panel lists every machine in `hc machine ls` with its state.
+- A machine in `needs_login` shows **Log in** and posts one toast. Clicking
+  either opens a `login-<name>` tab. Once the login works, the machine shows
+  connected and the tab closes.
+- A login that fails leaves the tab open with the reason.
+- With the wrapper installed, `ssh <netbird host> true </dev/null` fails at
+  once with "Permission denied (NetBird SSO login needed …)", and shows one
+  notification. The same `ssh` in a terminal opens NetBird's browser login.
