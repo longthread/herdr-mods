@@ -1,0 +1,35 @@
+{
+  "place": "none",
+  "size": 300,
+  "title": "Ports",
+  "link_handlers": [
+    {
+      "kind": "url",
+      "pattern": "(?i)^https?://(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\])(:\\d+)?([/?#]|$)"
+    }
+  ],
+  "palette": [
+    {
+      "title": "Ports",
+      "command": "tab.new",
+      "args": {
+        "mod": "port-forward",
+        "name": "Ports"
+      },
+      "words": "ports forward tunnel localhost"
+    },
+    {
+      "title": "Port forwarding window",
+      "command": "mod.open",
+      "args": {
+        "name": "port-forward"
+      },
+      "words": "ports forward tunnel localhost"
+    }
+  ],
+  "overlay": {
+    "kind": "window",
+    "width": 340,
+    "height": 560
+  }
+}

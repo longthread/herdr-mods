@@ -5,6 +5,7 @@ Mods for the [Herdr app](https://herdr.dev), one folder each.
 | Mod | What it does |
 |---|---|
 | [`devcontainers`](devcontainers) | Adds your VS Code dev containers to Herdr with one click per project, and lets agents in them message Herdr terminals. |
+| [`port-forward`](port-forward) | Lists the ports listening on the machine you're viewing, and forwards the ones you tick to `localhost` here. Ctrl-click a remote `localhost` link to forward and open it. |
 
 And one Claude Code plugin:
 
@@ -201,11 +202,57 @@ doesn't remove what the SSH version left behind, so remove it yourself:
 - **In your projects:** the published 2222 port and the `herdr-mesh` network.
   sshd is no longer needed, unless you use it for something else.
 
+## port-forward
+
+A **Ports** panel for any Herdr machine: ssh machines, and the `docker exec`
+machines that devcontainers adds.
+
+- **Lists ports:** it shows the TCP ports listening on the machine of the
+  space you're viewing. Port 22 and random high ports are hidden unless you
+  click **Show all**.
+- **Forwards ports:** tick a port to forward it to `localhost` on this
+  computer, and click the `localhost:<port>` link to open it.
+- **Follows links:** Ctrl-click a `http://localhost:<port>` link printed by a
+  terminal on another machine. It forwards that port and opens the link,
+  using another local port if that one is taken.
+
+### Install
+
+```sh
+mkdir -p ~/.config/herdr-app/mods/port-forward
+cp herdr-mods/port-forward/{main.js,link.js,portfwd.py,mod.json} ~/.config/herdr-app/mods/port-forward/
+herdr-app check ~/.config/herdr-app/mods/port-forward
+```
+
+Then open **Ports** from the command palette, or run
+`herdr-app do tab.new --mod port-forward --name Ports`.
+
+It needs `python3` on this computer and on the machine whose ports you
+forward. Listing works without it, and without `ss`.
+
+### What it does on your computer
+
+- **runs** `sh -c 'ss … || cat /proc/net/tcp …'` on the viewed machine every
+  5 seconds, and `python3 portfwd.py` here;
+- **starts one helper per machine** you forward from: the hc terminal
+  `pf-<machine>`, which holds one connection through the machine's own hc
+  target (ssh or `--via`). A small Python program runs on the far end for as
+  long as the helper does;
+- **listens** on `127.0.0.1` and `::1` only, on the forwarded ports;
+- **writes** a control socket per machine under
+  `$XDG_RUNTIME_DIR/herdr-portfwd/` (mode 600);
+- **opens links** in your browser when you click them.
+
+Forwarding reaches anything listening on that machine, including services
+bound to its `127.0.0.1`: the same access the hc machine already gives you.
+Any local process can use a forwarded port while it's open.
+
 ### Layout
 
 ```
 devcontainers/      main.js, mod.json (the mod), relay.py (the relay), herdr-send (installed on your computer and in containers),
                     RECIPE.md, preview.png
+port-forward/       main.js (the panel), link.js (the link handler), portfwd.py (forwarding), mod.json, RECIPE.md
 plugins/herdr-bus/  the Claude Code plugin: skill, commands, the incoming-message hook
 .claude-plugin/     marketplace.json, so the repo installs as a plugin marketplace
 ```

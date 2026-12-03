@@ -1,4 +1,5 @@
 # Written by herdr-app check / Herdr; not part of the mod
-devcontainers/gpui-kit.d.ts
-devcontainers/jsconfig.json
+*/gpui-kit.d.ts
+*/jsconfig.json
+__pycache__/
 .claude/settings.local.json
