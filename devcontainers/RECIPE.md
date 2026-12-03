@@ -51,7 +51,8 @@ theme's `muted` color on `background`:
      changed. It also replaces a machine of the same name that this mod added
      over SSH (target `<name>-dc`). It shows a "<name>: added" toast;
   2. installs `herdr-send` as `/usr/local/bin/herdr-send`, as root, only when
-     the file differs;
+     the file differs. When anything is linked, it also installs it as
+     `~/.local/bin/herdr-send` on this computer;
   3. writes `~/.local/state/herdr-bus/machines.json`
      (`{ "<name>": "<via command>" }`, the connected ones only, `{}` when
      there are none). This happens on every sync, even with nothing linked;
@@ -72,8 +73,9 @@ theme's `muted` color on `background`:
     `hc connect` (`doc.set`, version 0) as `{to, from: $HC_TERMINAL_ID, b64}`,
     then waits up to 30 seconds for version 2. It prints the `result`, deletes
     the document, and exits 0 only on "delivered".
-  - The relay follows `hc events --doc "bus-out-*"` in every listed machine
-    through its via command. It re-reads `machines.json` when the file
+  - The relay follows `hc events --doc "bus-out-*"` on this computer's own
+    core (the origin is then just the sender's terminal) and in every listed
+    machine through its via command. It re-reads `machines.json` when the file
     changes, checked every 5 seconds, and reconnects a stream 5 seconds after
     it ends.
   - For each new document the relay:
@@ -85,7 +87,9 @@ theme's `muted` color on `background`:
        shows an agent (`status.app`) whose state is `idle` or `working`;
     3. strips control characters other than tab and newline, and caps the
        text at 4000 characters;
-    4. sends `[herdr-bus from <machine>/<from>] <text>` with `terminal.send`,
+    4. sends `[herdr-bus from <origin>] <text>`, plus a line
+       `(reply with: herdr-send <origin> "<message>")` unless the sender's
+       terminal is unknown, with `terminal.send`,
        passing that state as `if` and never `force`. Each hc call times out
        after 20 seconds, under `herdr-send`'s 30;
     5. writes `result` ("delivered" or "not delivered: <why>") back with

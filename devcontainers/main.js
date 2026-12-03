@@ -7,7 +7,7 @@
 // For every running, allowed container labelled devcontainer.config_file:
 //  1. adds it as Herdr machine <alias>, reached with `docker exec` (no sshd, no published port),
 //     and pairs again when a rebuild changed its herdr-core identity or its container name
-//  2. installs /usr/local/bin/herdr-send in it
+//  2. installs /usr/local/bin/herdr-send in it, and ~/.local/bin/herdr-send on this computer
 //  3. lists it in ~/.local/state/herdr-bus/machines.json, and keeps the relay (relay.py, the hc
 //     terminal "herdr-bus") running, which delivers what herdr-send writes
 // Every step is idempotent, bounded by a timeout, and skips what it can't do yet.
@@ -89,6 +89,15 @@ async function installSender(c, script) {
   if (r.code !== 0) c.problems.push(`herdr-send: ${r.stderr.trim()}`);
 }
 
+async function installHostSender(script) {
+  const f = `${home()}/.local/bin/herdr-send`;
+  const have = await readTextFile(f);
+  if (have === script + "\n") return;
+  await exec("mkdir", ["-p", `${home()}/.local/bin`]);
+  await writeTextFile(f, script + "\n", have);
+  await exec("chmod", ["755", f]);
+}
+
 // The relay follows the listed machines; it's the hc terminal "herdr-bus", started when missing
 // and something is linked. The list is written even when empty, so Stop linking takes effect.
 async function ensureRelay(machines) {
@@ -145,6 +154,7 @@ export default class DevContainers extends View {
             else c.problems.push(`herdr-send is missing from ${MOD_DIR}`);
             machines[c.alias] = via(c);
           }
+          if (script) await installHostSender(script);
         }
         this.relay = await ensureRelay(machines);
         this.cs = cs;

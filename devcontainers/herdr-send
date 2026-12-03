@@ -1,6 +1,7 @@
 #!/bin/sh
 # herdr-send <to> <message>: message a Herdr terminal through the herdr-bus relay on your computer.
-#   <to>  t7 or a name: a terminal on your computer. machine/t7: one in another linked dev container.
+#   <to>  t7 or a name: a terminal on your computer. machine/t7: one in a linked dev container.
+# Works the same on your computer and in linked dev containers.
 # The recipient must accept messages (hc label <t> herdr-bus=on). Exits 0 only once it's delivered.
 # Installed by the Herdr app devcontainers mod; replaced on every sync.
 [ $# -ge 2 ] || { echo "usage: herdr-send <t7|name|machine/t7> <message>" >&2; exit 2; }
@@ -34,6 +35,6 @@ rm -rf "$tmp"
 
 case $result in
     delivered) echo "delivered to $to" ;;
-    '') echo "herdr-send: no answer from the herdr-bus relay on your computer (is this container linked in the Herdr app's Dev containers mod?)" >&2; exit 1 ;;
+    '') echo "herdr-send: no answer from the herdr-bus relay (it runs while the Herdr app's Dev containers mod has a container linked; in a container, is this one linked?)" >&2; exit 1 ;;
     *) echo "herdr-send: $result" >&2; exit 1 ;;
 esac

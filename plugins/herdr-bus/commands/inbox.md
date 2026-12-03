@@ -1,6 +1,7 @@
 ---
 description: Start or stop accepting herdr-bus messages in this terminal
 argument-hint: "[on|off]"
+disable-model-invocation: true
 allowed-tools: Bash(hc label:*)
 ---
 Turn herdr-bus messages for this terminal "$ARGUMENTS" (empty means on).

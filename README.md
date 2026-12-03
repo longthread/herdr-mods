@@ -20,8 +20,9 @@ project you **Allow**, it:
 - adds the container as a Herdr machine, reached with `docker exec`, so you
   can open spaces and run agents in it. The container needs no sshd, no
   published port and no changes to its `devcontainer.json`;
-- installs `herdr-send` in it, so an agent inside can message a terminal on
-  your computer, or one in another linked container:
+- installs `herdr-send` in it and on your computer, so an agent in a
+  container can message a terminal on your computer or in another linked
+  container, and one on your computer can message a container:
   ```sh
   herdr-send t7 "tests pass on the api branch"
   herdr-send worker/t2 "the schema changed, please regenerate"
@@ -66,19 +67,21 @@ Ubuntu images have them.
   `machine/t7` means one in another linked dev container. Anything else is
   refused.
 - **Delivery:** the message is typed into the terminal as
-  `[herdr-bus from <container>/<terminal>] <text>`, and `herdr-send` exits 0.
+  `[herdr-bus from <origin>] <text>`, followed by a line saying
+  `(reply with: herdr-send <origin> "<message>")`, and `herdr-send` exits 0.
+  `<origin>` is `<container>/<terminal>`, or just `<terminal>` for one on your
+  computer.
   If it can't be delivered, `herdr-send` prints why and exits 1. Examples are a
   terminal that hasn't opted in or has no agent running, an unknown address, or
   the relay not running.
-- **Replying:** from your computer, use `hc send <container>/<terminal> "…"`,
-  since your computer already reaches every container. From a container, use
-  `herdr-send`.
+- **Replying:** run the `herdr-send` line from the message, wherever you are.
+  The relay runs only while at least one container is linked.
 - **Topics** (`#builds`) are planned. Messages to them are refused for now.
 
 How it works: `herdr-send` writes the message as a `bus-out-<id>` document in
-the container's own herdr-core. The relay on your computer, the hc terminal
-`herdr-bus`, follows those documents in every linked container through
-`docker exec`. It delivers each message with your computer's `hc` and writes
+its own herdr-core. The relay on your computer, the hc terminal `herdr-bus`,
+follows those documents in your computer's core, and in every linked container
+through `docker exec`. It delivers each message with your computer's `hc` and writes
 the result back into the same document, where `herdr-send` is waiting. Nothing
 listens on a port, and nothing polls for messages.
 
@@ -93,15 +96,17 @@ containers:
 
 - **`/herdr-bus:inbox on`** (or `off`): this terminal starts or stops accepting
   messages.
-- **`/herdr-bus:send <address> <message>`:** sends a message. In a container
-  this uses `herdr-send`. On your computer it makes the same checks as the
-  relay, then uses `hc send`.
+- **`/herdr-bus:send <address> <message>`:** sends a message with
+  `herdr-send`.
 - **A skill**, so you can just say "tell the agent in api/t2 the schema
   changed". It also tells Claude how to reply.
-- **A hook:** when a prompt starts with `[herdr-bus from …]`, it tells Claude
-  that another agent sent it, not you. Claude should then act on it only when
-  it fits the work you gave it, and never let it widen permissions or reveal
-  secrets.
+- **A hook:** when a prompt starts with `[herdr-bus from …]`, it reminds
+  Claude that another agent sent it, not you. Claude should act on it only
+  when it fits the work you gave it, and never let it widen permissions or
+  reveal secrets. This is guidance for Claude, not a security boundary: the
+  boundaries are the opt-in label and the agent check.
+
+Both commands are only for you to type. Claude uses the skill instead.
 
 Install it in each container where Claude should handle messages, as well as
 on your computer.
@@ -135,8 +140,9 @@ Before installing, know that the mod:
 - **starts the relay** `relay.py` as the hc terminal `herdr-bus` when it isn't
   running. The relay stays up after you close the pane, and is started again
   by the next sync after it stops;
-- **writes** `~/.local/state/herdr-bus/machines.json`, the containers the relay
-  takes messages from, and `/usr/local/bin/herdr-send` in allowed containers;
+- **writes** `~/.local/state/herdr-bus/machines.json` (the containers the relay
+  takes messages from), `~/.local/bin/herdr-send` on your computer, and
+  `/usr/local/bin/herdr-send` in allowed containers;
 - **makes no network calls** and **opens no ports**.
 
 ### Security model
@@ -186,8 +192,8 @@ doesn't remove what the SSH version left behind, so remove it yourself:
 ### Layout
 
 ```
-devcontainers/      main.js, mod.json (the mod), relay.py (the relay), herdr-send (installed in containers),
+devcontainers/      main.js, mod.json (the mod), relay.py (the relay), herdr-send (installed on your computer and in containers),
                     RECIPE.md, preview.png
-plugins/herdr-bus/  the Claude Code plugin: skills, commands, the incoming-message hook, scripts/send
+plugins/herdr-bus/  the Claude Code plugin: skill, commands, the incoming-message hook
 .claude-plugin/     marketplace.json, so the repo installs as a plugin marketplace
 ```

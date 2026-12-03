@@ -2,8 +2,8 @@
 """herdr-bus relay: delivers messages from linked dev containers to Herdr terminals.
 
 The devcontainers mod starts it as the hc terminal "herdr-bus" and lists the linked containers
-in machines.json. For each one it follows `hc events --doc bus-out-*` inside the container,
-through the same `docker exec` command hc reaches it with, so no port is opened anywhere.
+in machines.json. It follows `hc events --doc bus-out-*` on this computer's core and inside each
+container, through the same `docker exec` command hc reaches it with, so no port is opened anywhere.
 `herdr-send` in a container writes a message as a bus-out-<id> document; the relay delivers it
 with this computer's hc and writes the result back into that document.
 
@@ -71,16 +71,20 @@ def deliver(address, origin, text):
     if not status.get("app") or status.get("state") not in ("idle", "working"):
         raise Refused(f"{address} has no agent ready to read it (state: {status.get('state') or 'no agent'})")
     # `if` makes hc refuse when the status changed since terminal.get, e.g. the agent exited to a shell.
-    core("terminal.send", terminal=address, text=f"[herdr-bus from {origin}] {text}", **{"if": status["state"]})
+    # The reply hint lets a recipient without the herdr-bus plugin answer.
+    hint = "" if origin.endswith("?") else f'\n(reply with: herdr-send {origin} "<message>")'
+    core("terminal.send", terminal=address, text=f"[herdr-bus from {origin}] {text}{hint}", **{"if": status["state"]})
 
 
 def handle(machine, doc, linked):
-    d = core("doc.get", name=doc, on=machine)
+    """machine None: a document in this computer's own core, from one of its terminals."""
+    on = {"on": machine} if machine else {}
+    d = core("doc.get", name=doc, **on)
     v = d.get("value")
     if d.get("version") != 1 or not isinstance(v, dict):
         return  # already answered, or deleted
     sender = v.get("from") if re.fullmatch(NAME, str(v.get("from"))) else "?"
-    origin = f"{machine}/{sender}"
+    origin = f"{machine}/{sender}" if machine else sender
     try:
         text = clean(base64.b64decode(str(v.get("b64", "")), validate=True).decode("utf-8", "replace"))
         if not text.strip():
@@ -91,11 +95,12 @@ def handle(machine, doc, linked):
     except (Refused, ValueError) as e:
         result = f"not delivered: {e}"
     print(clean(f"{origin} -> {v.get('to')}: {result}")[:300], flush=True)
-    core("doc.set", name=doc, on=machine, value={**v, "result": result.replace('"', "'")}, version=1)
+    core("doc.set", name=doc, value={**v, "result": result.replace('"', "'")}, version=1, **on)
 
 
 class Follower(threading.Thread):
-    """Follows one container's bus-out documents; reconnects while the machine stays linked."""
+    """Follows one machine's bus-out documents (machine None: this computer's); reconnects while
+    the machine stays linked."""
 
     def __init__(self, machine, via, relay):
         super().__init__(daemon=True)
@@ -103,7 +108,8 @@ class Follower(threading.Thread):
 
     def run(self):
         while not self.stopped:
-            self.proc = subprocess.Popen(f"exec {self.via} {shlex.quote(STREAM)}", shell=True,  # exec: stop() kills the stream itself
+            line = f"exec {self.via} {shlex.quote(STREAM)}" if self.via else STREAM  # exec: stop() kills the stream itself
+            self.proc = subprocess.Popen(line, shell=True,
                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
             for line in self.proc.stdout:
                 try:
@@ -119,7 +125,7 @@ class Follower(threading.Thread):
         try:
             handle(self.machine, doc, set(self.relay))
         except Exception as e:  # one bad message never stops the stream
-            print(clean(f"{self.machine}/{doc}: {e}")[:300], flush=True)
+            print(clean(f"{self.machine or 'this computer'}/{doc}: {e}")[:300], flush=True)
 
     def stop(self):
         self.stopped = True
@@ -129,6 +135,7 @@ class Follower(threading.Thread):
 
 def main():
     followers, seen = {}, None
+    Follower(None, None, followers).start()
     while True:
         try:
             st = os.stat(MACHINES)
