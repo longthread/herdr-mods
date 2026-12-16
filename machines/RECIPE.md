@@ -74,8 +74,7 @@ reconnects at once.
   connection means a rebuilt container or another **Connect as** user there
   needs nothing here.
 - **`login --host <host>`** finds the ssh machines whose `ssh -G <target>`
-  hostname is `<host>`, and opens a tab for each. The NetBird wrapper's
-  notification uses it.
+  hostname is `<host>`, and opens a tab for each.
 
 ### netbird-ssh-quiet (optional)
 
@@ -84,20 +83,29 @@ reconnects at once.
   `Match exec "test ! -t 0 </proc/$PPID/fd/0" exec "/usr/bin/netbird ssh detect %h %p"`.
   `Match exec` doesn't get ssh's stdin, so the check reads ssh's own
   (`$PPID`).
-- **It runs** `netbird ssh proxy --no-browser <host> <port>`, keeping stdin
-  and stdout as the ssh connection.
-- **It watches NetBird's stderr.** On "authentication required" or "SSO
-  login", it:
-  - prints "Permission denied (NetBird SSO login needed for <host>: …)";
-  - kills the proxy;
-  - refuses the host for `QUIET` seconds (60) without running NetBird at all.
-- **hc reads "Permission denied" as `needs_login`**, and then retries slowly.
-- **The notification:** at most once per `NOTIFY` seconds (1800) per host,
-  a detached `notify-send -A login="Log in"`. Clicking it runs
-  `<mods>/machines/login --host <host>`. All its file descriptors are closed,
-  because ssh and hc wait for the proxy's stderr to close.
-- **Stamps** are kept in
-  `$XDG_RUNTIME_DIR/netbird-ssh-quiet-<uid>-<host>{,.notified}`.
+- **It tries** `netbird ssh proxy --no-browser <host> <port>` with the ssh
+  connection as stdin and stdout, and watches NetBird's stderr. NetBird reads
+  nothing from the connection before the login, so a held connection can be
+  tried again intact.
+- **On "authentication required" or "SSO login"** it kills that try and
+  touches `needed`. For `QUIET` seconds (60) after that, new connections skip
+  the try and go straight to waiting.
+- **Waiting:** it writes `<pid> <host>` to `pending`, then sends `TERM` to the
+  one there before, which refuses itself. Every second each waiter checks
+  it's still the one in `pending`, and refuses itself if not, so connections
+  arriving together leave one. After `HOLD` seconds (300) it refuses
+  ("Permission denied (NetBird SSO login needed …)"). hc reads that as
+  `needs_login` and retries slowly.
+- **`release`** sends `USR1` to the pending one, which then runs
+  `netbird ssh proxy <host> <port>`: one browser login, then the connection.
+  `status` shows the pending one. `install` copies the script to
+  `~/.local/bin` and adds the `~/.ssh/config` block once, after a backup.
+- **The notification:** at most once per `NOTIFY` seconds (1800), a detached
+  `notify-send -A release="Log in"`. Clicking it runs `release`. It holds none
+  of the proxy's file descriptors, because ssh and hc wait for its stderr to
+  close.
+- **State** is kept in `$XDG_RUNTIME_DIR/netbird-ssh-quiet/` (mode 700):
+  `pending`, `needed`, `notified`.
 
 ## Built from
 
@@ -142,6 +150,8 @@ reconnects at once.
   machines has added, and leaves out the ones you already have. **Add here**
   makes `<machine>-<name>` connected here, with the same id. Its terminals show
   in `hc ls`, and they're the same terminals the other machine sees.
-- With the wrapper installed, `ssh <netbird host> true </dev/null` fails at
-  once with "Permission denied (NetBird SSO login needed …)", and shows one
-  notification. The same `ssh` in a terminal opens NetBird's browser login.
+- With the wrapper installed and no NetBird login, `ssh <netbird host> true
+  </dev/null` waits with no window and shows one notification. A second one
+  replaces it, and the first fails with "Permission denied (NetBird SSO login
+  needed …)". `netbird-ssh-quiet release` opens one browser login for the
+  waiting one. The same `ssh` in a terminal opens NetBird's browser login.

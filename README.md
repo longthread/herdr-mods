@@ -350,37 +350,44 @@ watches while its tab or panel is shown.
 When a host's ssh goes through NetBird's SSH with SSO, each new connection
 needs a browser login. Herdr's reconnects can't do that login, so they keep
 starting new ones: a login request, or a browser tab, every few seconds.
-`netbird-ssh-quiet` stops that:
+`netbird-ssh-quiet` stops that with a gate: no login window opens until you
+let one through.
 
-- **It acts only on ssh without a terminal** (Herdr, port forwarding,
-  scripts). Your own `ssh` in a terminal is unchanged.
-- **It gives up at once** when NetBird asks for a login, saying "Permission
-  denied", and refuses that host for 60 seconds. Herdr reads "Permission
-  denied" as `needs_login` and retries slowly.
-- **It shows a desktop notification** with a **Log in** button, at most once
-  every 30 minutes per host. The button opens the same login tab as the mod.
+- **It acts only on ssh without a terminal** (Herdr, `herdr-through`, port
+  forwarding, scripts). Your own `ssh` in a terminal is unchanged.
+- **It tries NetBird without the browser.** If NetBird wants a login, the
+  connection waits as the one pending login request. A newer one takes its
+  place, and the older one is refused with "Permission denied", which Herdr
+  reads as `needs_login` and retries slowly. After 5 minutes the waiting one
+  is refused too.
+- **`netbird-ssh-quiet release`** lets the waiting connection go: one browser
+  login, and then it connects. `netbird-ssh-quiet status` shows what's
+  waiting.
+- **A desktop notification** with a **Log in** button that releases, at most
+  once every 30 minutes.
 
-Install it:
+Install it on each computer whose ssh reaches NetBird SSH hosts:
 
 ```sh
-install -m 755 herdr-mods/machines/netbird-ssh-quiet ~/.local/bin/
-cat >> ~/.ssh/config <<'CONF'
+sh herdr-mods/machines/netbird-ssh-quiet install
+```
 
-# ssh without a terminal (Herdr, port forwarding, scripts): never start a NetBird SSO login.
+That copies it to `~/.local/bin` and adds this to `~/.ssh/config` (once,
+keeping a backup):
+
+```sh
 Match exec "test ! -t 0 </proc/$PPID/fd/0" exec "/usr/bin/netbird ssh detect %h %p"
     ProxyCommand ~/.local/bin/netbird-ssh-quiet %h %p
-CONF
 ```
 
 Your `~/.ssh/config` is read before NetBird's generated
 `/etc/ssh/ssh_config.d/99-netbird.conf`, so this takes precedence for those
 connections.
 
-**For the login tab to help Herdr, NetBird has to keep the login.** By
-default it keeps none, so every connection needs its own browser login. Run
-`netbird up --ssh-jwt-cache-ttl 600` on this computer. The far end refuses
-tokens older than 10 minutes, so longer doesn't help. Herdr then reconnects
-with the login the tab just made.
+**For one login to serve Herdr's other connections, NetBird has to keep it.**
+By default it keeps none, so each connection needs its own release and
+login. Run `netbird up --ssh-jwt-cache-ttl 600` on this computer. The far end
+refuses tokens older than 10 minutes, so longer doesn't help.
 
 ### Layout
 

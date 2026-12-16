@@ -1,39 +1,97 @@
 #!/bin/sh
-# netbird-ssh-quiet <host> <port>: NetBird's ssh ProxyCommand for ssh without a terminal (Herdr's
-# machine links, port forwarding, scripts). Nobody can finish an SSO login there, so when NetBird asks
-# for one this gives up at once instead of opening the browser and hanging, and refuses the host for
-# QUIET seconds, so a reconnect loop makes at most one login request per QUIET.
-# It also shows a desktop notification (at most once per NOTIFY seconds per host) whose Log in button
-# opens a Herdr tab that logs in (the Machines mod's `login` script) and has hc reconnect.
-# NetBird keeps no logins by default: for the tab's login to serve herdr-core's reconnect, this
-# computer needs `netbird up --ssh-jwt-cache-ttl 600` (the far end refuses tokens over 10 min old).
+# netbird-ssh-quiet: a gate for NetBird SSH logins made by ssh without a terminal (Herdr's machine
+# links, herdr-through, port forwarding, scripts). Left alone, each of those opens its own browser
+# login, and a reconnect loop opens hundreds. Through this gate none opens a window by itself:
+#
+#   netbird-ssh-quiet <host> <port>  the ssh ProxyCommand. Tries NetBird without the browser. If it
+#                                    wants a login, the connection waits as the one pending request
+#                                    (a newer one replaces it; the older is refused and retried by
+#                                    its owner later), for HOLD seconds at most.
+#   netbird-ssh-quiet release        lets the pending connection go: one browser login, then it connects.
+#   netbird-ssh-quiet status         what's waiting.
+#   netbird-ssh-quiet install        copies itself to ~/.local/bin and adds the ~/.ssh/config block.
+#
+# A desktop notification (at most once per NOTIFY seconds) has a Log in button that runs release.
+# NetBird keeps no logins by default, so one login serves only that connection; with
+# `netbird up --ssh-jwt-cache-ttl 600` it serves every connection for 10 minutes.
+# ssh in a terminal doesn't come here: it can show the login itself.
+NETBIRD=${NETBIRD:-/usr/bin/netbird} HOLD=${HOLD:-300} QUIET=${QUIET:-60} NOTIFY=${NOTIFY:-1800}
+SELF=$HOME/.local/bin/netbird-ssh-quiet
+D=${XDG_RUNTIME_DIR:-$HOME/.cache}/netbird-ssh-quiet
+mkdir -p "$D" && chmod 700 "$D" || exit 255
+PENDING=$D/pending   # "<pid> <host>" of the waiting connection
+NEEDED=$D/needed     # touched when NetBird last asked for a login: skip the try for QUIET seconds
+age() { [ -e "$1" ] && echo $(( $(date +%s) - $(stat -c %Y "$1") )) || echo 999999; }
+alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+
+case $1 in
+release)
+    read -r pid host 2>/dev/null <"$PENDING"
+    if alive "$pid"; then kill -USR1 "$pid" && echo "released: $host (log in in the browser window)"; exit; fi
+    echo "nothing is waiting for a NetBird login"; exit 1 ;;
+status)
+    read -r pid host 2>/dev/null <"$PENDING"
+    alive "$pid" && echo "waiting: $host (pid $pid, $(age "$PENDING") s)" || echo "nothing waiting"; exit ;;
+install)
+    [ "$0" -ef "$SELF" ] || { mkdir -p "${SELF%/*}" && cp "$0" "$SELF" && chmod 755 "$SELF"; } || exit 1
+    if ! grep -q 'netbird-ssh-quiet %h %p' "$HOME/.ssh/config" 2>/dev/null; then
+        mkdir -p "$HOME/.ssh" && touch "$HOME/.ssh/config" && cp "$HOME/.ssh/config" "$HOME/.ssh/config.bak-netbird-quiet"
+        printf '%s\n' '' '# NetBird SSH logins for ssh without a terminal wait at a gate: netbird-ssh-quiet release' \
+            'Match exec "test ! -t 0 </proc/$PPID/fd/0" exec "/usr/bin/netbird ssh detect %h %p"' \
+            '    ProxyCommand ~/.local/bin/netbird-ssh-quiet %h %p' >>"$HOME/.ssh/config"
+        chmod 600 "$HOME/.ssh/config"
+    fi
+    echo "installed $SELF and the ~/.ssh/config block"; exit ;;
+esac
+
 host=$1 port=$2
-NETBIRD=${NETBIRD:-/usr/bin/netbird} QUIET=${QUIET:-60} NOTIFY=${NOTIFY:-1800}
-LOGIN=${LOGIN:-$HOME/.config/herdr-app/mods/machines/login}
-stamp=${XDG_RUNTIME_DIR:-/tmp}/netbird-ssh-quiet-$(id -u)-$(printf %s "$host" | tr -c 'A-Za-z0-9.-' _)
-say() { echo "Permission denied (NetBird SSO login needed for $host: run 'ssh $host' in a terminal)" >&2; }
-# Detached, with no fd of ours: ssh and hc wait for its stderr to close.
+[ -n "$host" ] && [ -n "$port" ] || { sed -n '2,19s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+say() { echo "Permission denied (NetBird SSO login needed for $host: run netbird-ssh-quiet release)" >&2; }
+# Detached, holding none of our fds: ssh and hc wait for the proxy's stderr to close.
 alert() {
-    [ -f "$stamp.notified" ] && [ $(( $(date +%s) - $(stat -c %Y "$stamp.notified") )) -lt "$NOTIFY" ] && return
+    [ "$(age "$D/notified")" -lt "$NOTIFY" ] && return
     command -v notify-send >/dev/null || return
-    touch "$stamp.notified"
-    setsid sh -c '
-        if [ -x "$2" ]; then
-            [ "$(notify-send -a Herdr -A login="Log in" "NetBird login needed" "$1: Herdr reconnects once you log in.")" = login ] &&
-                exec "$2" --host "$1"
-        else
-            notify-send -a Herdr "NetBird login needed" "$1: run ssh $1 in a terminal."
-        fi' _ "$host" "$LOGIN" </dev/null >/dev/null 2>&1 &
+    touch "$D/notified"
+    setsid sh -c '[ "$(notify-send -a Herdr -A release="Log in" "NetBird login needed" "$1 is waiting for a login.")" = release ] &&
+        exec "$2" release' _ "$host" "$0" </dev/null >/dev/null 2>&1 &
 }
-if [ -f "$stamp" ] && [ $(( $(date +%s) - $(stat -c %Y "$stamp") )) -lt "$QUIET" ]; then say; exit 255; fi
-dir=$(mktemp -d) && mkfifo "$dir/err" || exit 255
-pid=$$
-# Watches NetBird's messages; stdin and stdout stay NetBird's, they carry the ssh connection.
-(
-    exec <"$dir/err"; rm -rf "$dir"
-    while IFS= read -r l; do
-        case $l in *"authentication required"* | *"SSO login"*) touch "$stamp"; say; alert; kill "$pid"; exit ;; esac
+exec 3<&0  # the ssh connection; a background job would otherwise get /dev/null
+
+# Try without the browser, unless NetBird asked for a login moments ago.
+if [ "$(age "$NEEDED")" -ge "$QUIET" ]; then
+    f=$(mktemp -u "$D/err.XXXXXX") && mkfifo -m 600 "$f" || exit 255
+    "$NETBIRD" ssh proxy --no-browser "$host" "$port" <&3 2>"$f" &
+    nb=$!
+    trap 'kill $nb 2>/dev/null' HUP INT TERM
+    login=
+    exec 4<"$f"; rm -f "$f"
+    while IFS= read -r l <&4; do
+        case $l in *"authentication required"* | *"SSO login"*) login=1; kill $nb 2>/dev/null; break ;; esac
         printf '%s\n' "$l" >&2
     done
-) </dev/null >/dev/null &
-exec "$NETBIRD" ssh proxy --no-browser "$host" "$port" 2>"$dir/err"
+    if [ -z "$login" ]; then wait $nb; exit $?; fi
+    wait $nb 2>/dev/null
+    exec 4<&-
+    touch "$NEEDED"
+fi
+
+# Wait as the one pending request. Write it first, then refuse the one it replaces; a waiter that
+# finds it isn't the pending one any more (a newer arrived, even at the same moment) refuses itself.
+read -r old _ 2>/dev/null <"$PENDING"
+echo "$$ $host" >"$PENDING.$$" && mv -f "$PENDING.$$" "$PENDING"
+alive "$old" && [ "$old" != $$ ] && kill -TERM "$old" 2>/dev/null
+mine() { read -r p _ 2>/dev/null <"$PENDING"; [ "$p" = $$ ]; }
+leave() { mine && rm -f "$PENDING"; say; exit 255; }
+released=
+trap 'released=1' USR1
+trap leave HUP INT TERM
+alert
+i=0
+while [ -z "$released" ] && [ $i -lt "$HOLD" ] && mine; do
+    sleep 1 & wait $!
+    i=$((i + 1))
+done
+[ -n "$released" ] || leave
+mine && rm -f "$PENDING"
+rm -f "$NEEDED"
+exec "$NETBIRD" ssh proxy "$host" "$port" <&3 3<&-
