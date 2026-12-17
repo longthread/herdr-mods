@@ -96,16 +96,26 @@ reconnects at once.
   arriving together leave one. After `HOLD` seconds (300) it refuses
   ("Permission denied (NetBird SSO login needed …)"). hc reads that as
   `needs_login` and retries slowly.
-- **`release`** sends `USR1` to the pending one, which then runs
-  `netbird ssh proxy <host> <port>`: one browser login, then the connection.
-  `status` shows the pending one. `install` copies the script to
+- **`release`** logs in for the pending host (or, if none is pending, the
+  last one, from `last`) in a detached process of its own:
+  `ssh -o BatchMode=yes -o ConnectTimeout=<LOGIN_WAIT> -o ProxyCommand="netbird ssh proxy %h %p" <host> true`.
+  The `-o ProxyCommand` wins over the `Match` block, so it skips the gate.
+  `LOGIN_WAIT` (300) gives time for the browser login. On success it removes
+  `needed` and sends `TERM` to the pending one, so its owner retries at once
+  and finds the cached login. Only one login runs at a time (`login`); its
+  output goes to `login.log`. `status` shows the pending one and any login.
+  - **Why not let the pending one log in:** herdr-core's ssh has
+    `ConnectTimeout=10`, which with a `ProxyCommand` also covers the banner
+    exchange. It kills the proxy 10 s after starting it, so a released
+    connection died mid-login, with NetBird's localhost callback listener,
+    and the browser's callback URL was unreachable. `install` copies the script to
   `~/.local/bin` and adds the `~/.ssh/config` block once, after a backup.
 - **The notification:** at most once per `NOTIFY` seconds (1800), a detached
   `notify-send -A release="Log in"`. Clicking it runs `release`. It holds none
   of the proxy's file descriptors, because ssh and hc wait for its stderr to
   close.
 - **State** is kept in `$XDG_RUNTIME_DIR/netbird-ssh-quiet/` (mode 700):
-  `pending`, `needed`, `notified`.
+  `pending`, `needed`, `notified`, `last`, `login`, `login.log`.
 
 ## Built from
 
@@ -154,4 +164,5 @@ reconnects at once.
   </dev/null` waits with no window and shows one notification. A second one
   replaces it, and the first fails with "Permission denied (NetBird SSO login
   needed …)". `netbird-ssh-quiet release` opens one browser login for the
-  waiting one. The same `ssh` in a terminal opens NetBird's browser login.
+  waiting host that stays open until you finish it, then the waiting one is
+  refused and its retry connects with the cached login. The same `ssh` in a terminal opens NetBird's browser login.

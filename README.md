@@ -360,9 +360,12 @@ let one through.
   place, and the older one is refused with "Permission denied", which Herdr
   reads as `needs_login` and retries slowly. After 5 minutes the waiting one
   is refused too.
-- **`netbird-ssh-quiet release`** lets the waiting connection go: one browser
-  login, and then it connects. `netbird-ssh-quiet status` shows what's
-  waiting.
+- **`netbird-ssh-quiet release`** logs in for the waiting host in a process
+  of its own: one browser login, then the waiting connection is refused so
+  Herdr retries at once and finds the login cached. The waiting connection
+  can't log in itself: Herdr's ssh gives up after 10 seconds, and NetBird's
+  login callback would go with it. `netbird-ssh-quiet status` shows what's
+  waiting and any login in progress.
 - **A desktop notification** with a **Log in** button that releases, at most
   once every 30 minutes.
 
@@ -385,8 +388,8 @@ Your `~/.ssh/config` is read before NetBird's generated
 connections.
 
 **For one login to serve Herdr's other connections, NetBird has to keep it.**
-By default it keeps none, so each connection needs its own release and
-login. Run `netbird up --ssh-jwt-cache-ttl 600` on this computer. The far end
+By default it keeps none, and then `release` can't help Herdr: the login
+serves only its own connection. Run `netbird up --ssh-jwt-cache-ttl 600` on this computer. The far end
 refuses tokens older than 10 minutes, so longer doesn't help.
 
 ### Layout

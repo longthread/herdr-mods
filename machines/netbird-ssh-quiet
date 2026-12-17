@@ -7,15 +7,18 @@
 #                                    wants a login, the connection waits as the one pending request
 #                                    (a newer one replaces it; the older is refused and retried by
 #                                    its owner later), for HOLD seconds at most.
-#   netbird-ssh-quiet release        lets the pending connection go: one browser login, then it connects.
+#   netbird-ssh-quiet release        logs in for the pending host in a process of its own (its ssh
+#                                    waits up to LOGIN_WAIT seconds for the browser), then refuses the
+#                                    waiter so its owner retries and finds the login cached. The
+#                                    waiter itself can't log in: Herdr's ssh gives up after 10 s.
 #   netbird-ssh-quiet status         what's waiting.
 #   netbird-ssh-quiet install        copies itself to ~/.local/bin and adds the ~/.ssh/config block.
 #
 # A desktop notification (at most once per NOTIFY seconds) has a Log in button that runs release.
-# NetBird keeps no logins by default, so one login serves only that connection; with
-# `netbird up --ssh-jwt-cache-ttl 600` it serves every connection for 10 minutes.
+# NetBird keeps no logins by default, so release only helps with
+# `netbird up --ssh-jwt-cache-ttl 600`: then the login serves every connection for 10 minutes.
 # ssh in a terminal doesn't come here: it can show the login itself.
-NETBIRD=${NETBIRD:-/usr/bin/netbird} HOLD=${HOLD:-300} QUIET=${QUIET:-60} NOTIFY=${NOTIFY:-1800}
+NETBIRD=${NETBIRD:-/usr/bin/netbird} HOLD=${HOLD:-300} QUIET=${QUIET:-60} NOTIFY=${NOTIFY:-1800} LOGIN_WAIT=${LOGIN_WAIT:-300}
 SELF=$HOME/.local/bin/netbird-ssh-quiet
 D=${XDG_RUNTIME_DIR:-$HOME/.cache}/netbird-ssh-quiet
 mkdir -p "$D" && chmod 700 "$D" || exit 255
@@ -27,11 +30,25 @@ alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
 case $1 in
 release)
     read -r pid host 2>/dev/null <"$PENDING"
-    if alive "$pid"; then kill -USR1 "$pid" && echo "released: $host (log in in the browser window)"; exit; fi
-    echo "nothing is waiting for a NetBird login"; exit 1 ;;
+    [ -n "$host" ] || read -r host 2>/dev/null <"$D/last"
+    [ -n "$host" ] || { echo "nothing is waiting for a NetBird login"; exit 1; }
+    read -r lp lh 2>/dev/null <"$D/login"
+    if alive "$lp"; then echo "a login for $lh is already open in the browser"; exit; fi
+    # Detached, so neither the notification nor a terminal holds it. -o on the command line wins
+    # over the ProxyCommand of the Match block, so this ssh doesn't come back through the gate.
+    setsid sh -c '
+        echo "$$ $2" >"$1/login"
+        if ssh -o BatchMode=yes -o ConnectTimeout="$4" -o ProxyCommand="$3 ssh proxy %h %p" "$2" true; then
+            rm -f "$1/needed"
+            read -r p _ 2>/dev/null <"$1/pending"; [ -n "$p" ] && kill -TERM "$p" 2>/dev/null
+            r=0
+        else r=$?; fi
+        rm -f "$1/login"; exit $r' _ "$D" "$host" "$NETBIRD" "$LOGIN_WAIT" </dev/null >"$D/login.log" 2>&1 &
+    echo "logging in for $host: finish it in the browser window (log: $D/login.log)"; exit ;;
 status)
     read -r pid host 2>/dev/null <"$PENDING"
-    alive "$pid" && echo "waiting: $host (pid $pid, $(age "$PENDING") s)" || echo "nothing waiting"; exit ;;
+    alive "$pid" && echo "waiting: $host (pid $pid, $(age "$PENDING") s)" || echo "nothing waiting"
+    read -r lp lh 2>/dev/null <"$D/login"; alive "$lp" && echo "logging in: $lh (pid $lp)"; exit ;;
 install)
     [ "$0" -ef "$SELF" ] || { mkdir -p "${SELF%/*}" && cp "$0" "$SELF" && chmod 755 "$SELF"; } || exit 1
     if ! grep -q 'netbird-ssh-quiet %h %p' "$HOME/.ssh/config" 2>/dev/null; then
@@ -45,7 +62,7 @@ install)
 esac
 
 host=$1 port=$2
-[ -n "$host" ] && [ -n "$port" ] || { sed -n '2,19s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+[ -n "$host" ] && [ -n "$port" ] || { sed -n '2,20s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 say() { echo "Permission denied (NetBird SSO login needed for $host: run netbird-ssh-quiet release)" >&2; }
 # Detached, holding none of our fds: ssh and hc wait for the proxy's stderr to close.
 alert() {
@@ -79,19 +96,15 @@ fi
 # finds it isn't the pending one any more (a newer arrived, even at the same moment) refuses itself.
 read -r old _ 2>/dev/null <"$PENDING"
 echo "$$ $host" >"$PENDING.$$" && mv -f "$PENDING.$$" "$PENDING"
+echo "$host" >"$D/last"
 alive "$old" && [ "$old" != $$ ] && kill -TERM "$old" 2>/dev/null
 mine() { read -r p _ 2>/dev/null <"$PENDING"; [ "$p" = $$ ]; }
 leave() { mine && rm -f "$PENDING"; say; exit 255; }
-released=
-trap 'released=1' USR1
 trap leave HUP INT TERM
 alert
 i=0
-while [ -z "$released" ] && [ $i -lt "$HOLD" ] && mine; do
+while [ $i -lt "$HOLD" ] && mine; do
     sleep 1 & wait $!
     i=$((i + 1))
 done
-[ -n "$released" ] || leave
-mine && rm -f "$PENDING"
-rm -f "$NEEDED"
-exec "$NETBIRD" ssh proxy "$host" "$port" <&3 3<&-
+leave
