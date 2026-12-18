@@ -111,11 +111,14 @@ reconnects at once.
     and the browser's callback URL was unreachable. `install` copies the script to
   `~/.local/bin` and adds the `~/.ssh/config` block once, after a backup.
 - **The notification:** at most once per `NOTIFY` seconds (1800), a detached
-  `notify-send -A release="Log in"`. Clicking it runs `release`. It holds none
+  `notify-send -A release="Log in"` in its own process group, whose id is kept in
+  `notifier`. Clicking it runs `release`. Posting one first kills the last
+  one's group, and each is ended after `NOTIFY` seconds (`timeout`), so at most
+  one is ever waiting. It holds none
   of the proxy's file descriptors, because ssh and hc wait for its stderr to
   close.
 - **State** is kept in `$XDG_RUNTIME_DIR/netbird-ssh-quiet/` (mode 700):
-  `pending`, `needed`, `notified`, `last`, `login`, `login.log`.
+  `pending`, `needed`, `notified`, `notifier`, `last`, `login`, `login.log`.
 
 ## Built from
 

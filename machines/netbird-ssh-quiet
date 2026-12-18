@@ -69,8 +69,12 @@ alert() {
     [ "$(age "$D/notified")" -lt "$NOTIFY" ] && return
     command -v notify-send >/dev/null || return
     touch "$D/notified"
-    setsid sh -c '[ "$(notify-send -a Herdr -A release="Log in" "NetBird login needed" "$1 is waiting for a login.")" = release ] &&
-        exec "$2" release' _ "$host" "$0" </dev/null >/dev/null 2>&1 &
+    # notify-send -A waits for a click: close the last one first, and give each NOTIFY seconds at most
+    # (desktops like GNOME ignore a notification's own timeout), so at most one is ever waiting.
+    read -r np 2>/dev/null <"$D/notifier" && kill -- "-$np" 2>/dev/null
+    setsid sh -c 'echo $$ >"$4"
+        [ "$(timeout --foreground "$3" notify-send -a Herdr -A release="Log in" "NetBird login needed" "$1 is waiting for a login.")" = release ] &&
+        exec "$2" release' _ "$host" "$0" "$NOTIFY" "$D/notifier" </dev/null >/dev/null 2>&1 &
 }
 exec 3<&0  # the ssh connection; a background job would otherwise get /dev/null
 
